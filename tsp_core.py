@@ -689,14 +689,19 @@ def smooth_line(P, strength):
 
 # =========================================================================== plot time
 def plot_minutes(P, feed, accel, jdev):
-    """Rough GRBL-style planner simulation (junction deviation + trapezoids).
+    """Rough GRBL-style planner simulation (junction deviation + trapezoids), in minutes.
     feed: mm/min, one value or one per point (the F of the move that ends there)."""
+    return float(plot_times(P, feed, accel, jdev)[-1]) / 60 if len(P) else 0.0
+
+
+def plot_times(P, feed, accel, jdev):
+    """Estimated time in seconds at which the pen reaches each point (0 at the first)."""
     dv = np.diff(P, axis=0)
     L = np.linalg.norm(dv, axis=1)
     m = L > 1e-6
     dv, L = dv[m], L[m]
     if len(L) == 0:
-        return 0.0
+        return np.zeros(len(P))
     u = dv / L[:, None]
     v = np.broadcast_to(np.asarray(feed, np.float64) / 60.0, (len(P),))[1:][m]
     n = len(L)
@@ -715,7 +720,9 @@ def plot_minutes(P, feed, accel, jdev):
     vp2 = np.minimum(v * v, (2 * accel * L + v0 ** 2 + v1 ** 2) / 2)
     vp = np.sqrt(vp2)
     cruise = np.maximum(L - (vp2 - v0 ** 2) / (2 * accel) - (vp2 - v1 ** 2) / (2 * accel), 0)
-    return ((vp - v0) / accel + (vp - v1) / accel + cruise / v).sum() / 60
+    seg_t = np.zeros(len(P) - 1)
+    seg_t[m] = (vp - v0) / accel + (vp - v1) / accel + cruise / v
+    return np.r_[0.0, np.cumsum(seg_t)]
 
 
 # =========================================================================== paper & board
@@ -931,6 +938,15 @@ def gcode_lines(P_work, s, feeds=None):
         out += ['M0', 'G0 X0.00 Y0.00']
     out.append('M2')
     return out
+
+
+def gcode_line_numbers(P_work, s):
+    """For each point of the line, the number (from 1) of the G-code line that draws it, as
+    gcode_lines writes the file (points that round to the previous one share its line)."""
+    R = np.round(P_work, 2)
+    keep = np.r_[True, np.any(np.diff(R, axis=0) != 0, axis=1)]
+    first = 4 + (2 if s['pause_before'] else 0)                # G21, G90, G1 F, [G0, M0]
+    return first + np.cumsum(keep) - 1
 
 
 def write_svg(path, P, pw, ph, pen_mm):

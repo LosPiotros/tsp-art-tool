@@ -217,3 +217,69 @@ def test_poll_survives_a_bad_message(app):
     pump(app, lambda: app.q.empty(), timeout=5)
     pump(app, lambda: 'still alive' in str(app.status.cget('text')), timeout=5)
     assert not app.busy
+
+
+def wait_quiet(app, ms=700):
+    """Let the undo debounce (and other after() jobs) fire."""
+    t0 = time.time()
+    while time.time() - t0 < ms / 1000:
+        app.update()
+        time.sleep(0.02)
+
+
+def test_undo_redo_settings_and_crop(app, tmp_path):
+    photo, _ = make_photo(400)
+    path = tmp_path / 'u.png'
+    photo.save(path)
+    app._open_picture(str(path))
+    app.update()
+    assert not app.history.can_undo()
+    app.v['gamma'].set('3.0')
+    wait_quiet(app)
+    drag(app, 'crop', (0.1, 0.1), (0.8, 0.8))
+    wait_quiet(app)
+    assert app.prep['crop'] is not None
+    app._undo()
+    assert app.prep['crop'] is None and app.v['gamma'].get() == '3.0'
+    app._undo()
+    assert app.v['gamma'].get() != '3.0'
+    app._redo()
+    app._redo()
+    assert app.prep['crop'] is not None and app.v['gamma'].get() == '3.0'
+    app._turn(90)
+    wait_quiet(app)
+    app._undo()
+    assert app.prep['rotate'] == 0 and app.prep['crop'] is not None
+
+
+def test_project_save_open_and_simulator(app, tmp_path, monkeypatch):
+    import tsp_gui
+    photo, _ = make_photo(400)
+    path = tmp_path / 'p.png'
+    photo.save(path)
+    app._open_picture(str(path))
+    app.v['stipples'].set('2000')
+    app.v['generations'].set('5')
+    app.update()
+    app._start()
+    pump(app, lambda: app.result is not None)
+    assert app.sim.data is not None
+    app.sim.line_var.set('100')
+    app.sim.seek_line()
+    assert app.sim.t > 0
+    app.sim.toggle()
+    wait_quiet(app, 200)
+    app.sim.toggle()
+    proj = tmp_path / 'drawing.tspart'
+    monkeypatch.setattr(tsp_gui.filedialog, 'asksaveasfilename', lambda **k: str(proj))
+    app._save_project()
+    assert proj.exists()
+    app.v['gamma'].set('4.0')
+    app.prep['crop'] = (0.2, 0.2, 0.5, 0.5)
+    monkeypatch.setattr(tsp_gui.filedialog, 'askopenfilename', lambda **k: str(proj))
+    app._open_project()
+    app.update()
+    assert app.v['gamma'].get() != '4.0' and app.prep['crop'] is None
+    assert app.comp is not None and str(app.reexp_btn['state']) == 'normal'
+    app._reexport()
+    assert app.result is not None and not app.boxes

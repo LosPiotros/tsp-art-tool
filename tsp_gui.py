@@ -8,6 +8,7 @@ Keep tsp_core.py in the same folder.
 Needs: pip install numpy scipy pillow opencv-python   (tkinter comes with Python)
 Optional: pip install rembg   (enables the automatic AI cut-out button)
 """
+import io
 import json
 import os
 import queue
@@ -19,7 +20,10 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from PIL import Image, ImageTk
 
+import plot_sim
+import project_file
 import tsp_core as core
+from history import History, Ref
 
 HOME = os.path.expanduser('~')
 CONFIG = os.path.join(HOME, '.tsp_gui_settings.json')
@@ -43,6 +47,7 @@ BOLD = ('Segoe UI', 9, 'bold')
 ERR_COLOUR, WARN_COLOUR, OK_COLOUR = '#b00020', '#a15c00', '#1b6e20'
 POLL_MS = 100            # how often the window reads messages from the worker threads
 QUICK_DELAY_MS = 700     # quiet time after a change before the quick preview starts
+UNDO_DELAY_MS = 600      # quiet time after a change before it becomes one undo step
 BAR_MAX = 1000           # progress bar steps
 MIN_BOX = 0.02           # crop / subject boxes smaller than this (fraction) are clicks
 BOARD_LINE_POINTS = 4000  # the board view draws at most about this many points of the line
@@ -174,6 +179,7 @@ class App(tk.Tk):
         self._imgs = {}
         self._drag = None
         self._disp = None
+        self._undo_after = None
 
         self.v = {k: setting_var(k, val) for k, val in saved_settings().items()}
         self.pv = {'cutout': tk.BooleanVar(value=False), 'soft': tk.DoubleVar(value=0),
@@ -184,6 +190,13 @@ class App(tk.Tk):
         self._build()
         self._update_paper_state()
         self._refresh_presets()
+        self.history = History(self._state())
+        for var in list(self.v.values()) + list(self.pv.values()):
+            var.trace_add('write', lambda *_: self._checkpoint())
+        for seq in ('<Control-z>', '<Control-Z>'):
+            self.bind_all(seq, lambda e: self._undo())
+        for seq in ('<Control-y>', '<Control-Y>', '<Control-Shift-Z>', '<Control-Shift-z>'):
+            self.bind_all(seq, lambda e: self._redo())
         self.after(POLL_MS, self._poll)
         last = self.v['image'].get()
         if last and os.path.isfile(last):
@@ -194,6 +207,12 @@ class App(tk.Tk):
         top = ttk.Frame(self, padding=(8, 6))
         top.pack(fill='x')
         ttk.Button(top, text='Open picture...', command=self._browse_image).pack(side='left')
+        ttk.Button(top, text='Open project...', command=self._open_project).pack(side='left', padx=(4, 0))
+        ttk.Button(top, text='Save project...', command=self._save_project).pack(side='left', padx=4)
+        self.undo_btn = ttk.Button(top, text='Undo', width=6, command=self._undo, state='disabled')
+        self.undo_btn.pack(side='left', padx=(8, 0))
+        self.redo_btn = ttk.Button(top, text='Redo', width=6, command=self._redo, state='disabled')
+        self.redo_btn.pack(side='left', padx=4)
         self.pic_label = ttk.Label(top, text='No picture yet', foreground='#666')
         self.pic_label.pack(side='left', padx=8)
         ttk.Button(top, text='Delete', command=self._preset_delete).pack(side='right')
@@ -241,9 +260,10 @@ class App(tk.Tk):
         self.cv_quick = tk.Canvas(self.views, background='#e8e8e8', highlightthickness=0)
         self.cv_result = tk.Canvas(self.views, background='#e8e8e8', highlightthickness=0)
         self.cv_board = tk.Canvas(self.views, background='#f4f1ea', highlightthickness=0)
+        self.sim = plot_sim.PlotSimulator(self.views)
         for c, t in ((self.cv_pic, 'Picture'), (self.cv_dots, 'What the dots see'),
                      (self.cv_quick, 'Quick preview'), (self.cv_result, 'Result'),
-                     (self.cv_board, 'Board placement')):
+                     (self.cv_board, 'Board placement'), (self.sim, 'Plot simulator')):
             self.views.add(c, text=t)
         self.cv_pic.bind('<Configure>', lambda e: self._draw_picture())
         self.cv_dots.bind('<Configure>', lambda e: self._draw_dots())
@@ -615,6 +635,8 @@ class App(tk.Tk):
         for k in TONE_KEYS:
             self.pv[k].set(0)
         self._orient()
+        self._reset_history()
+        self.sim.clear()
         self.pic_label.configure(text=f'{os.path.basename(path)}  '
                                       f'({self.photo_raw.width} x {self.photo_raw.height})')
         self.views.select(self.cv_pic)
@@ -639,14 +661,17 @@ class App(tk.Tk):
         self.mask = None
         self.pv['cutout'].set(False)
         self._orient()
+        self._checkpoint()
 
     def _clear_strokes(self):
         self.prep['strokes'] = []
         self._draw_picture()
+        self._checkpoint()
 
     def _reset_crop(self):
         self.prep['crop'] = None
         self._prep_changed()
+        self._checkpoint()
 
     def _prep_changed(self):
         if self.photo_small is None:
@@ -757,6 +782,7 @@ class App(tk.Tk):
             return
         kind, start = self._drag
         self._drag = None
+        self.after_idle(self._checkpoint)
         p = self._to_img(ev)
         if kind in ('crop', 'box'):
             if p is not None:
@@ -981,6 +1007,7 @@ class App(tk.Tk):
             messagebox.showerror('Cut out', payload)
         else:
             self.mask = payload
+            self._checkpoint()
             if self.pv['cutout'].get():
                 self._prep_changed()
             else:
@@ -1019,6 +1046,9 @@ class App(tk.Tk):
             self.eta.configure(text='100 %')
             self._notify_done()
         self._info(result_report(r, s, changed))
+        self.sim.load(r['P_paper'], r['P_work'], r['paper'],
+                      s['feed'] if r['feeds'] is None else r['feeds'], s['accel'], s['jdev'],
+                      core.gcode_line_numbers(r['P_work'], s))
         self._draw_result()
         self._draw_board()
         self.views.select(self.cv_board if info['area_errors'] else self.cv_result)
@@ -1036,6 +1066,137 @@ class App(tk.Tk):
         self.v['stipples'].set(str(n))
         self._sync_stip_scale()
         self.suggest_lbl.configure(text=f'{n:,} for {s["paper"]}, {s["pen_mm"]} mm pen')
+
+    # ================================================================== undo / redo
+    def _state(self):
+        """Everything Undo brings back: the form fields, the picture edits and the cut-out."""
+        return {'v': {k: var.get() for k, var in self.v.items()}, 'prep': self._prep_snapshot(),
+                'mask': Ref(self.mask)}
+
+    def _checkpoint(self):
+        """A change happened: it becomes an undo step once things are quiet for a moment."""
+        if not hasattr(self, 'history'):
+            return
+        if self._undo_after is not None:
+            self.after_cancel(self._undo_after)
+        self._undo_after = self.after(UNDO_DELAY_MS, self._record)
+
+    def _record(self):
+        self._undo_after = None
+        if self._drag is None:                      # not in the middle of a mouse drag
+            self.history.record(self._state())
+        self._undo_buttons()
+
+    def _flush(self):
+        if self._undo_after is not None:
+            self.after_cancel(self._undo_after)
+            self._record()
+
+    def _reset_history(self):
+        if self._undo_after is not None:
+            self.after_cancel(self._undo_after)
+            self._undo_after = None
+        self.history.reset(self._state())
+        self._undo_buttons()
+
+    def _undo_buttons(self):
+        self.undo_btn.configure(state='normal' if self.history.can_undo() else 'disabled')
+        self.redo_btn.configure(state='normal' if self.history.can_redo() else 'disabled')
+
+    def _undo(self):
+        if self.busy:
+            return
+        self._flush()
+        self._restore(self.history.undo(), 'Undone')
+
+    def _redo(self):
+        if self.busy:
+            return
+        self._flush()
+        self._restore(self.history.redo(), 'Redone')
+
+    def _restore(self, state, word):
+        if state is None:
+            return
+        for k, val in state['v'].items():
+            if self.v[k].get() != val:
+                self.v[k].set(val)
+        self._sync_stip_scale()
+        prep = dict(state['prep'])
+        for k, var in self.pv.items():
+            if var.get() != prep[k]:
+                var.set(prep.pop(k))
+            else:
+                prep.pop(k)
+        turned = (prep['rotate'], prep['flip']) != (self.prep['rotate'], self.prep['flip'])
+        prep['strokes'] = [(kind, rad, list(pts)) for kind, rad, pts in prep['strokes']]
+        self.prep, self.mask = prep, state['mask'].obj
+        if turned and self.photo_raw is not None:
+            self._orient()
+        else:
+            self._prep_changed()
+        self._draw_picture()
+        if self._undo_after is not None:            # the restore itself is not a new step
+            self.after_cancel(self._undo_after)
+            self._undo_after = None
+        self._undo_buttons()
+        self.status.configure(text=word)
+
+    # ================================================================== project files
+    def _save_project(self):
+        pic = self.v['image'].get()
+        if self.photo_raw is None or not os.path.isfile(pic):
+            messagebox.showerror('Save project', 'Open a picture first.')
+            return
+        path = filedialog.asksaveasfilename(defaultextension=project_file.EXT,
+                                            filetypes=[('TSP art project', '*' + project_file.EXT)],
+                                            initialfile=os.path.splitext(os.path.basename(pic))[0])
+        if not path:
+            return
+        try:
+            project_file.save_project(path, {k: var.get() for k, var in self.v.items()},
+                                      self._prep_snapshot(), pic, self.mask, self.comp, self.comp_prep)
+        except Exception as e:
+            messagebox.showerror('Save project', str(e))
+            return
+        self.status.configure(text=f'Project saved: {os.path.basename(path)}')
+
+    def _open_project(self):
+        path = filedialog.askopenfilename(filetypes=[('TSP art project', '*' + project_file.EXT),
+                                                     ('All files', '*.*')])
+        if not path or self.busy:
+            return
+        try:
+            d = project_file.load_project(path)
+            photo = core.load_photo(io.BytesIO(d['picture']))
+        except Exception as e:
+            messagebox.showerror('Open project', str(e))
+            return
+        pic = d['picture_path']
+        if not os.path.isfile(pic):     # the picture moved: put the copy from the project next to it
+            pic = os.path.splitext(path)[0] + '_picture' + os.path.splitext(d['picture_name'])[1]
+            with open(pic, 'wb') as f:
+                f.write(d['picture'])
+        self.photo_raw = photo
+        for k, val in d['fields'].items():
+            if k in self.v:
+                self.v[k].set(val)
+        self.v['image'].set(pic)
+        self._sync_stip_scale()
+        prep = dict(d['prep'])
+        for k, var in self.pv.items():
+            var.set(prep.pop(k, var.get()))
+        self.prep, self.mask = dict(core.PREP_DEFAULTS, **prep), d['mask']
+        self.comp, self.comp_prep, self.result = d['comp'], d['comp_prep'], None
+        self.reexp_btn.configure(state='normal' if self.comp is not None else 'disabled')
+        self.sim.clear()
+        self._orient()
+        self._reset_history()
+        self._draw_result()
+        self.pic_label.configure(text=f'{os.path.basename(path)}  ({photo.width} x {photo.height})')
+        self.views.select(self.cv_pic)
+        self.status.configure(text='Project opened.' + (' Re-export writes its line without Generate.'
+                                                        if self.comp is not None else ''))
 
     # ================================================================== board diagram
     def _draw_board(self):
