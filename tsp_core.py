@@ -38,6 +38,8 @@ PAPERS = {  # portrait width, height in mm
 # Line styles: key -> Or-opt pruning factor (classic needs a looser limit to stay as short as before)
 LINE_STYLES = {'flowing': 1.0, 'classic': 1.5}
 LINE_STYLE_LABELS = {'Flowing (shorter line)': 'flowing', 'Classic (as before)': 'classic'}
+SMOOTH_LABELS = {'Off': 'off', 'Light': 'light', 'Strong': 'strong'}
+JUMP_FACTOR = 5.0      # a move longer than this many local dot spacings is a "jump"
 COARSE_SHARE = 0.7          # share of stippling iterations done at half size
 COARSE_MIN_SIDE = 200       # no coarse phase below this half-size side (quick preview etc.)
 
@@ -63,6 +65,7 @@ DEFAULTS: dict[str, Any] = {
     'start_at': 'auto',
     'line_style': 'flowing',
     'end_at': 'auto',
+    'smooth': 'off',          # round the corners of the line: off / light / strong
     # paper
     'paper': 'A4',
     'orientation': 'portrait',
@@ -607,6 +610,35 @@ def greedy_order(pts, k=8):
     return np.array(order)
 
 
+# =========================================================================== line clean-up
+def jump_mask(P, factor=JUMP_FACTOR):
+    """True for each move of the line that is a long jump: much longer than the spacing of the
+    dots around both of its ends (light areas have widely spaced dots, which is not a jump)."""
+    if len(P) < 3:
+        return np.zeros(max(len(P) - 1, 0), bool)
+    seg = np.linalg.norm(np.diff(P, axis=0), axis=1)
+    nn = cKDTree(P).query(P, 2)[0][:, 1]
+    local = np.maximum(np.maximum(nn[:-1], nn[1:]), 1e-9)
+    return seg > factor * local
+
+
+def smooth_line(P, strength):
+    """Round the corners of the line by cutting each corner (Chaikin). strength: 'off',
+    'light' (one pass, 2x the points) or 'strong' (two passes, 4x). Gentler corners let GRBL
+    keep its speed: on the 30k cat, light cut the estimated plot time by about 13 % and strong
+    by about 35 %. Both ends stay where they are."""
+    passes = {'off': 0, 'light': 1, 'strong': 2}.get(strength, 0)
+    for _ in range(passes):
+        if len(P) < 3:
+            break
+        a, b, c = P[:-2], P[1:-1], P[2:]
+        q1 = b + 0.25 * (a - b)
+        q2 = b + 0.25 * (c - b)
+        mid = np.stack([q1, q2], 1).reshape(-1, 2)
+        P = np.concatenate([P[:1], mid, P[-1:]])
+    return P
+
+
 # =========================================================================== plot time
 def plot_minutes(P, feed, accel, jdev):
     """Rough GRBL-style planner simulation (junction deviation + trapezoids)."""
@@ -621,11 +653,10 @@ def plot_minutes(P, feed, accel, jdev):
     n = len(L)
     vj2 = np.zeros(n + 1)
     cos = -(u[:-1] * u[1:]).sum(1)
-    s2 = np.sqrt(np.clip(0.5 * (1 - cos), 0, 1))
-    # GRBL 0.9j: sharp reversals (cos >= 0.95) stop completely, straight-ish (cos <= -0.95)
-    # keep full speed, everything between uses the junction-deviation formula
-    formula = accel * jdev * s2 / np.maximum(1 - s2, 1e-9)
-    vj = np.where(cos >= 0.95, 0.0, np.where(cos > -0.95, formula, v * v))
+    # grbl-polargraph planner.c: every junction uses the junction-deviation formula
+    # (cos clamped to -0.999999); a full reversal stops
+    s2 = np.sqrt(0.5 * (1 - np.clip(cos, -0.999999, 1)))
+    vj = np.where(cos > 0.999999, 0.0, accel * jdev * s2 / np.maximum(1 - s2, 1e-9))
     vj2[1:n] = np.minimum(vj, v * v)
     for i in range(n - 1, -1, -1):
         vj2[i] = min(vj2[i], vj2[i + 1] + 2 * accel * L[i])
@@ -771,6 +802,16 @@ def render(P_paper, pw, ph, pen_mm=0.1, px_per_mm=10, tone_from=None):
     return img
 
 
+def mark_jumps(img, segments, px_per_mm, pen_mm=0.1):
+    """Copy of a rendered drawing with the long jumps drawn over it in red."""
+    out = img.convert('RGB')
+    d = ImageDraw.Draw(out)
+    w = max(3, int(round(pen_mm * px_per_mm * 3)))
+    for a, b in np.asarray(segments) * px_per_mm:
+        d.line([tuple(a), tuple(b)], fill=(220, 0, 40), width=w)
+    return out
+
+
 def gcode_lines(P_work, s):
     """Same format as the vpype no_lift / no_lift_pause profiles, without comments
     (keeps GRBL 0.9j happy)."""
@@ -802,7 +843,9 @@ def place(comp, s):
     s = {**DEFAULTS, **s}
     pw, ph = paper_size(s)
     sc, ox, oy = fit_params(comp['W'], comp['H'], s)
-    P_paper = comp['path_px'] * sc + [ox, oy]
+    P_raw = comp['path_px'] * sc + [ox, oy]
+    jumps = jump_mask(P_raw)
+    P_paper = smooth_line(P_raw, s['smooth'])
     P_work = paper_to_work(P_paper, s)
     errors, warns = check_area(P_work, s)
     seg = np.linalg.norm(np.diff(P_paper, axis=0), axis=1)
@@ -813,6 +856,8 @@ def place(comp, s):
         'stipples': comp['stipples'],
         'line_length_m': round(float(seg.sum()) / 1000, 1),
         'longest_jump_mm': round(float(seg.max()), 1) if len(seg) else 0,
+        'long_jumps': int(jumps.sum()),
+        'long_jumps_m': round(float(np.linalg.norm(np.diff(P_raw, axis=0), axis=1)[jumps].sum()) / 1000, 2),
         'estimated_plot_min': round(plot_minutes(P_paper, float(s['feed']), float(s['accel']),
                                                  float(s['jdev']))),
         'gcode_x_range': f'{P_work[:, 0].min():.1f} .. {P_work[:, 0].max():.1f}',
@@ -822,7 +867,9 @@ def place(comp, s):
         'area_errors': errors,
         'area_warnings': warns,
     }
-    return {'P_paper': P_paper, 'P_work': P_work, 'paper': (pw, ph), 'info': info}
+    jump_segments = np.stack([P_raw[:-1][jumps], P_raw[1:][jumps]], 1)
+    return {'P_paper': P_paper, 'P_work': P_work, 'paper': (pw, ph), 'info': info,
+            'jump_segments': jump_segments}
 
 
 def output_dirs(s):
@@ -876,6 +923,8 @@ def check_settings(s):
         problems.append('$28 must be more than 120 and $29 more than 0.')
     if s['area_y_max'] <= s['area_y_min']:
         problems.append('The area bottom (machine Y) must be below the top limit.')
+    if s['smooth'] not in SMOOTH_LABELS.values():
+        problems.append('Smooth curves must be off, light or strong.')
     if s['line_style'] not in LINE_STYLES:
         problems.append('Line style must be flowing or classic.')
     if s['margin'] < 0:
@@ -937,6 +986,7 @@ def main():
     ap.add_argument('--max-dark', type=float, default=DEFAULTS['max_dark'])
     ap.add_argument('--no-detail', action='store_true')
     ap.add_argument('--line-style', default=DEFAULTS['line_style'], choices=list(LINE_STYLES))
+    ap.add_argument('--smooth', default=DEFAULTS['smooth'], choices=list(SMOOTH_LABELS.values()))
     ap.add_argument('--start', default=DEFAULTS['start_at'], choices=sorted(set(ENDPOINTS.values())))
     ap.add_argument('--end', default=DEFAULTS['end_at'], choices=sorted(set(ENDPOINTS.values())))
     ap.add_argument('--out-dir', default='')
@@ -945,7 +995,7 @@ def main():
     s = {**DEFAULTS, 'image': a.image, 'stipples': a.stipples, 'paper': a.paper,
          'orientation': a.orientation, 'margin': a.margin, 'pen_mm': a.pen, 'gamma': a.gamma,
          'white_cutoff': a.white_cutoff, 'max_dark': a.max_dark, 'detail': not a.no_detail,
-         'start_at': a.start, 'end_at': a.end, 'line_style': a.line_style, 'out_dir': a.out_dir, 'gcode_dir': a.gcode_dir}
+         'start_at': a.start, 'end_at': a.end, 'line_style': a.line_style, 'smooth': a.smooth, 'out_dir': a.out_dir, 'gcode_dir': a.gcode_dir}
     t0 = time.time()
     last_print = 0.0
 

@@ -457,3 +457,50 @@ def test_stipple_progress_reaches_one_and_counts_generations():
     assert len(seen) == 10 and seen[-1][0] == pytest.approx(1.0)
     assert all(b[0] >= a[0] for a, b in zip(seen, seen[1:]))
     assert seen[-1][1] == 'generation 10 of 10'
+
+
+# ----------------------------------------------------------------- jumps and smoothing
+def test_jump_mask_flags_gaps_but_not_light_areas():
+    dense = np.c_[np.arange(20) * 1.0, np.zeros(20)]                # 1 mm apart
+    sparse = np.c_[np.arange(10) * 6.0 + 60, np.zeros(10)]          # light area: 6 mm apart
+    P = np.r_[dense, sparse]                                        # gap 19 -> 60 is a jump
+    m = core.jump_mask(P)
+    assert m.tolist() == [False] * 19 + [True] + [False] * 9
+
+
+def test_smooth_line_keeps_ends_and_adds_points():
+    P = np.array([[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [20.0, 10.0]])
+    assert core.smooth_line(P, 'off') is P
+    light, strong = core.smooth_line(P, 'light'), core.smooth_line(P, 'strong')
+    assert len(light) == 2 * len(P) - 2 and len(strong) == 2 * len(light) - 2
+    for Q in (light, strong):
+        assert Q[0].tolist() == [0, 0] and Q[-1].tolist() == [20, 10]
+
+
+def test_smoothing_makes_a_zigzag_faster():
+    P = np.c_[np.arange(200) * 1.0, np.tile([0.0, 1.0], 100)]
+    t0 = core.plot_minutes(P, 1200, 100, 0.01)
+    t1 = core.plot_minutes(core.smooth_line(P, 'strong'), 1200, 100, 0.01)
+    assert t1 < t0
+
+
+def test_reversal_stops_and_straight_junction_keeps_speed():
+    back = np.array([[0.0, 0.0], [100.0, 0.0], [0.0, 0.0]])
+    straight = np.array([[0.0, 0.0], [100.0, 0.0], [200.0, 0.0]])
+    assert core.plot_minutes(back, 1200, 100, 0.01) > core.plot_minutes(straight, 1200, 100, 0.01)
+
+
+def test_place_reports_jumps(face, settings):
+    comp = core.compute(face, {**settings, 'stipples': 2000, 'generations': 5})
+    pl = core.place(comp, settings)
+    assert pl['info']['long_jumps'] == len(pl['jump_segments'])
+    img = core.mark_jumps(core.render(pl['P_paper'], *pl['paper'], 0.1, 2), pl['jump_segments'], 2)
+    assert img.mode == 'RGB'
+
+
+def test_smooth_setting_is_checked_and_applied_on_place(face, settings):
+    assert core.check_settings({'smooth': 'wobbly'})
+    comp = core.compute(face, {**settings, 'stipples': 2000, 'generations': 5})
+    n_off = len(core.place(comp, settings)['P_paper'])
+    n_light = len(core.place(comp, {**settings, 'smooth': 'light'})['P_paper'])
+    assert n_light == 2 * n_off - 2

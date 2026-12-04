@@ -26,7 +26,8 @@ CONFIG = os.path.join(HOME, '.tsp_gui_settings.json')
 PRESETS = os.path.join(HOME, '.tsp_gui_presets.json')
 TITLE = 'TSP art for the polargraph'
 # settings shown in a drop-down by a readable label but stored as a short key
-LABELLED = {'start_at': core.ENDPOINTS, 'end_at': core.ENDPOINTS, 'line_style': core.LINE_STYLE_LABELS}
+LABELLED = {'start_at': core.ENDPOINTS, 'end_at': core.ENDPOINTS, 'line_style': core.LINE_STYLE_LABELS,
+            'smooth': core.SMOOTH_LABELS}
 TONE_KEYS = ('soft', 'brightness', 'contrast')  # picture tone sliders
 # settings that move the line on the board: a result needs Re-export after a change
 PLACEMENT_KEYS = ('paper', 'orientation', 'custom_w', 'custom_h', 'margin', 'paper_center_x',
@@ -128,7 +129,8 @@ def result_report(r, s, changed=()):
         parts.append((f'Note: {", ".join(changed)} changed since the line was computed - '
                       'press Generate to apply those.\n', 'warn'))
     parts.append((f'{info["stipples"]:,} dots, drawing {info["drawing_size_mm"]} mm on {info["paper_mm"]}. '
-                  f'Line {info["line_length_m"]} m, longest jump {info["longest_jump_mm"]} mm. '
+                  f'Line {info["line_length_m"]} m, longest jump {info["longest_jump_mm"]} mm, '
+                  f'{info["long_jumps"]} long jumps ({info["long_jumps_m"]} m, red in the Result view). '
                   f'Starts at {info["start_point"]}, ends at {info["end_point"]}.\n'
                   f'Estimated plot time: about {info["estimated_plot_min"]} min at F{s["feed"]:.0f} '
                   '(real plots usually take somewhat longer).\n', None))
@@ -263,7 +265,7 @@ class App(tk.Tk):
         # live updates
         for k in ('gamma', 'white_cutoff', 'detail', 'max_dark'):       # dots view + quick preview
             self.v[k].trace_add('write', lambda *_: self._drawing_changed())
-        for k in ('stipples', 'start_at', 'end_at', 'line_style', 'pen_mm'):  # quick preview only
+        for k in ('stipples', 'start_at', 'end_at', 'line_style', 'pen_mm', 'smooth'):  # quick preview
             self.v[k].trace_add('write', lambda *_: self._schedule_quick())
         for k in PLACEMENT_KEYS + ('area_y_max',):                      # board + quick preview
             self.v[k].trace_add('write', lambda *_: self.after_idle(self._paper_changed))
@@ -376,14 +378,17 @@ class App(tk.Tk):
         self._row(f, 9, 'Generations', 'generations', 6, 'stippling iterations')
 
         self._section(f, 10, 'Line')
-        rows = (('Line style', 'line_style'), ('Start at', 'start_at'), ('End at', 'end_at'))
+        rows = (('Line style', 'line_style'), ('Start at', 'start_at'), ('End at', 'end_at'),
+                ('Smooth curves', 'smooth'))
         for i, (lab, key) in enumerate(rows):
             ttk.Label(f, text=lab).grid(row=11 + i, column=0, sticky='w', pady=2)
             ttk.Combobox(f, textvariable=self.v[key], values=list(LABELLED[key]), state='readonly',
                          width=24).grid(row=11 + i, column=1, columnspan=2, sticky='w')
         ttk.Label(f, text='Flowing: smooth parallel runs, shortest line. Classic: like earlier\n'
-                          'versions. A fixed start or end makes the line a little longer.',
-                  foreground='#777').grid(row=14, column=0, columnspan=3, sticky='w')
+                          'versions. A fixed start or end makes the line a little longer.\n'
+                          'Smooth curves rounds the corners: faster plots (light about 13 %,\n'
+                          'strong about 35 %) but 2x / 4x more G-code lines.',
+                  foreground='#777').grid(row=15, column=0, columnspan=3, sticky='w')
 
     # ------------------------------------------------------------------ tab: paper & board
     def _tab_board(self, nb):
@@ -820,6 +825,7 @@ class App(tk.Tk):
                 pw, ph = pl['paper']
                 img = core.render(pl['P_paper'], pw, ph, s['pen_mm'], px_per_mm=4,
                                   tone_from=(s['stipples'], comp['stipples']))
+                img = core.mark_jumps(img, pl['jump_segments'], 4, s['pen_mm'])
                 self.q.put(('quick', (job, img, comp['stipples'])))
             except Exception as e:
                 self.q.put(('quick', (job, None, str(e))))
@@ -840,8 +846,11 @@ class App(tk.Tk):
         if self.result is None:
             self._show(self.cv_result, None, 'result', 'The finished drawing appears here after Generate')
         else:
-            self._show(self.cv_result, self.result['preview_image'], 'result',
-                       'Open the _preview.png at 100% to judge the real line density')
+            r = self.result
+            img = core.mark_jumps(r['preview_image'], r['jump_segments'], 10,
+                                  self.result_settings['pen_mm'])
+            self._show(self.cv_result, img, 'result',
+                       'Long jumps in red. Open the _preview.png at 100% to judge the real line density')
 
     def _paper_changed(self):
         self._draw_board()
