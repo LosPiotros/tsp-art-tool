@@ -31,6 +31,17 @@ Run `python tsp_gui.py`. Tick each line, and take a screenshot of anything that 
 - [ ] **Cancel** in the middle of a run stops it within a second or two.
 - [ ] **Re-export** after moving the paper is instant, and the board view shows the new position.
 
+## New in the upgrade (2026-12-04)
+- [ ] **Undo / Redo** (buttons and Ctrl+Z / Ctrl+Y): change a slider, draw a crop, rotate, then undo each step; redo brings them back.
+- [ ] **Save project...**, close the program, **Open project...**: picture, crop, cut-out and settings come back, and Re-export works without Generate.
+- [ ] Each **Line style** gives a sensible quick preview: Flowing, Classic, Circles, Voronoi cells, Spiral, Squiggle rows, Hilbert curve, Contour drawing.
+- [ ] **Smooth curves** Light / Strong: the preview gets rounder and the estimated plot time drops.
+- [ ] **Tone curve** Ink-aware: the status line says how dark the darkest areas get.
+- [ ] **Feed in darkest areas** 400: the G-code has ` F...` on some lines; the estimate goes up a little.
+- [ ] Long jumps show in red in the Quick preview and the Result.
+- [ ] **Plot simulator**: Play, drag the timeline, change the speed, type a G-code line number and press Go.
+- [ ] **Area bottom (machine Y)** 500: A3 portrait at the default placement is reported as NOT SAFE TO PLOT.
+
 ## Presets
 - [ ] **Save as preset...**, restart the program: the preset is still there, and loading it restores the settings.
 - [ ] **Delete** removes your own preset, but not the built-in ones.

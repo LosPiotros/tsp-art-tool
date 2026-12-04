@@ -4,6 +4,10 @@ TSP art for the polargraph - picture in, finished G-code out
 Files (keep them in the same folder):
   tsp_gui.py      the window - start this one
   tsp_core.py     the engine (also works on its own from the command line)
+  line_styles.py  spiral, squiggle rows, Hilbert curve, contour drawing, circles, cells
+  history.py      undo / redo
+  project_file.py .tspart project files
+  plot_sim.py     the Plot simulator view
   build_exe.bat   builds TSPArt.exe so you can start it with a double-click
 
 Setup
@@ -22,6 +26,9 @@ Optional: pip install rembg  enables the "Automatic (AI)" cut-out button
 Workflow
 --------
 1. Open picture... (top left). Phone photos are turned the right way up.
+   Open project... / Save project... keep everything about a drawing in one .tspart
+   file: the picture, crop, cut-out, settings and (after Generate) the line itself.
+   Undo / Redo (or Ctrl+Z / Ctrl+Y) step back and forth through your changes.
 
 2. Picture tab
    - Rotate / mirror if needed.
@@ -38,15 +45,33 @@ Workflow
      dot count for the paper size and pen.
    - Contrast (gamma), white cutoff, darkness limit (lower = black
      areas keep some texture instead of going solid), detail boost.
-   - Line style: Flowing (default; smooth parallel runs, 2-4 % shorter
-     line) or Classic (looks like the earlier versions).
+   - Tone curve: Gamma (set by hand, as before) or Ink-aware, which works
+     out the curve from the pen width, the number of dots and the paper
+     size. The status line then says how dark the darkest areas can get.
+   - Line style:
+       Flowing (default; smooth parallel runs, 2-4 % shorter line)
+       Classic (looks like the earlier versions)
+       Circles (a small loop round every 4th dot, halftone look)
+       Voronoi cells (a loop round each dot's cell, stained-glass look)
+       Spiral (one spiral from the centre, zig-zag where it is dark)
+       Squiggle rows (rows joined at the ends, zig-zag where it is dark)
+       Hilbert curve (maze look, finer where it is dark)
+       Contour drawing (edges and tone lines, a sketch look)
+     For Spiral, Squiggle rows, Hilbert curve and Contour drawing the
+     stipples number only sets the detail, and Start / End at do not apply.
    - Start at / End at: e.g. start at the bottom where the pen is easy
      to reach, end closest to home.
+   - Smooth curves: Light or Strong rounds the corners of the line. Plots
+     get faster (about 13 % / 35 % on the cat) but the G-code has 2x / 4x
+     as many lines.
 
 4. Paper & board tab - paper size, orientation, margin, where the paper sits
    (defaults = your vpype setup: centred under home, top edge at Y -37),
    $28 / $29, feed rate. The "Board placement" view shows paper, drawing,
    start point, home and the firmware drawing area.
+   Feed in darkest areas: lower than Feed = speed by area (slower in dark
+   parts, for more ink there). The plotter is limited by acceleration on
+   these short moves, so values above about 600 change little; try 300-400.
 
 5. Output tab - name and folders (the G-code can go to its own folder).
 
@@ -54,8 +79,16 @@ Workflow
    may differ). The progress bar shows step 1-3 and the time left.
    The PC beeps and the taskbar button flashes when it is done.
 
-Changed only the paper, placement or machine settings afterwards?
+Changed only the paper, placement, smoothing or machine settings afterwards?
 Press "Re-export ..." - new files in a second, no recomputing.
+
+Long jumps (straight moves much longer than the dot spacing around them, e.g.
+between separate parts of the picture) are drawn in red in the Quick preview
+and Result views; the summary counts them. With no pen lift they are drawn too.
+
+Plot simulator view: replays the drawing as the plotter would draw it. Play,
+drag the timeline, choose the speed, or type a G-code line number (e.g. where
+a plot stopped) and press Go to see where the pen was.
 
 Presets (top right): pick one, or set things up and "Save as preset...".
 
