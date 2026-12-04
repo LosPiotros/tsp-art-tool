@@ -21,6 +21,8 @@ from typing import Any
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageOps
+
+import line_styles
 from scipy.ndimage import gaussian_filter
 from scipy.spatial import cKDTree
 
@@ -37,8 +39,14 @@ PAPERS = {  # portrait width, height in mm
 }
 
 # Line styles: key -> Or-opt pruning factor (classic needs a looser limit to stay as short as before)
-LINE_STYLES = {'flowing': 1.0, 'classic': 1.5}
-LINE_STYLE_LABELS = {'Flowing (shorter line)': 'flowing', 'Classic (as before)': 'classic'}
+TSP_STYLES = {'flowing': 1.0, 'classic': 1.5}     # TSP start route -> Or-opt reach
+LINE_STYLES = ('flowing', 'classic', 'circles', 'spiral', 'squiggle')
+LINE_STYLE_LABELS = {'Flowing (shorter line)': 'flowing', 'Classic (as before)': 'classic',
+                     'Circles (loops, halftone look)': 'circles', 'Spiral': 'spiral',
+                     'Squiggle rows': 'squiggle'}
+LINE_SPACING = 1.6     # spiral / squiggle: row spacing = this x the spacing of the same number of
+                       # dots spread over the whole picture
+CIRCLE_SHARE = 4       # circles: one loop per this many stipples
 SMOOTH_LABELS = {'Off': 'off', 'Light': 'light', 'Strong': 'strong'}
 TONE_LABELS = {'Gamma (set by hand)': 'gamma', 'Ink-aware (pen width and dots)': 'ink'}
 FEED_STEP = 50.0       # speed by area: F values are rounded to this many mm/min
@@ -425,9 +433,9 @@ def tsp_path(pts, progress=_noop, cancel=None, start=None, end=None, k=8, style=
     ndist = np.take_along_axis(dist, keep, 1).tolist()
     X = pts[:, 0].tolist()
     Y = pts[:, 1].tolist()
-    if style not in LINE_STYLES:
+    if style not in TSP_STYLES:
         raise ValueError(f'unknown line style {style!r}')
-    or_factor = LINE_STYLES[style]
+    or_factor = TSP_STYLES[style]
     tl = (greedy_order(pts, k) if style == 'flowing' else hilbert_order(pts)).tolist()
     if start is not None:
         tl.remove(start)
@@ -801,8 +809,9 @@ def _endpoint(pts, where, W, H, s):
 
 # =========================================================================== compute / export
 def compute(gray, s, progress=_noop, cancel=None, quick=False, log=_noop):
-    """Stipple + TSP. gray: prepared PIL 'L' image.
-    Returns {'path_px': ordered dots in pixels, 'W', 'H': working size, 'stipples': dots used,
+    """The line for a prepared PIL 'L' image: stipple + TSP (flowing, classic, circles) or a
+    line pattern (spiral, squiggle). Returns {'path_px': the line in pixels, 'tone': darkness
+    at each point, 'W', 'H': working size, 'stipples': dots (detail) used,
     'compute_settings': the settings that shaped the line}."""
     s = {**DEFAULTS, **s}
     n = int(s['stipples'])
@@ -814,21 +823,35 @@ def compute(gray, s, progress=_noop, cancel=None, quick=False, log=_noop):
     def stage(a, b, label):
         return lambda f, t: progress(a + (b - a) * f, f'{label}: {t}')
 
+    style = s['line_style']
     progress(0.0, 'Step 1 of 3 - reading the image')
     dens = density(gray, res, s, log, mm_per_px_at(gray, res, s))
     H, W = dens.shape
-    if (dens > 0).sum() < n * 4:
-        raise ValueError('The image has too little dark area for that many dots. '
-                         'Lower the stipples or the white cutoff.')
-    pts = stipple(dens, n, gens, stage(0.03, 0.88, 'Step 2 of 3 - placing dots'), cancel)
-    st = _endpoint(pts, s['start_at'], W, H, s)
-    en = _endpoint(pts, s['end_at'], W, H, s)
-    order = tsp_path(pts, stage(0.88, 0.97, 'Step 3 of 3 - finding the line'), cancel, st, en,
-                     style=s['line_style'])
-    path = pts[order]
+    if style in ('spiral', 'squiggle'):
+        progress(0.5, 'Step 2 of 3 - drawing the line')
+        spacing = LINE_SPACING * math.sqrt(W * H / n)
+        path = (line_styles.spiral_path if style == 'spiral' else line_styles.squiggle_path)(dens, spacing)
+        jumps = np.zeros(len(path) - 1, bool)                  # a line pattern has no jumps
+    else:
+        dots = max(10, n // CIRCLE_SHARE) if style == 'circles' else n
+        if (dens > 0).sum() < dots * 4:
+            raise ValueError('The image has too little dark area for that many dots. '
+                             'Lower the stipples or the white cutoff.')
+        pts = stipple(dens, dots, gens, stage(0.03, 0.88, 'Step 2 of 3 - placing dots'), cancel)
+        st = _endpoint(pts, s['start_at'], W, H, s)
+        en = _endpoint(pts, s['end_at'], W, H, s)
+        order = tsp_path(pts, stage(0.88, 0.97, 'Step 3 of 3 - finding the line'), cancel, st, en,
+                         style='flowing' if style == 'circles' else style)
+        path = pts[order]
+        jumps = jump_mask(path)
+        if style == 'circles':
+            path, starts = line_styles.circles_path(path)
+            # the move into loop i+1 starts where loop i ends, one point before loop i+1 starts
+            jumps = np.isin(np.arange(len(path) - 1), starts[1:][jumps] - 1)
     keys = ['stipples', 'generations', 'gamma', 'white_cutoff', 'detail', 'max_dark', 'start_at',
             'end_at', 'line_style', 'tone_model'] + (['pen_mm'] if s['tone_model'] == 'ink' else [])
-    return {'path_px': path, 'tone': point_tone(dens, path, n), 'W': W, 'H': H, 'stipples': n,
+    return {'path_px': path, 'tone': point_tone(dens, path, n), 'jumps': jumps, 'W': W, 'H': H,
+            'stipples': n,
             'compute_settings': {k: s[k] for k in keys}}
 
 
@@ -925,7 +948,7 @@ def place(comp, s):
     pw, ph = paper_size(s)
     sc, ox, oy = fit_params(comp['W'], comp['H'], s)
     P_raw = comp['path_px'] * sc + [ox, oy]
-    jumps = jump_mask(P_raw)
+    jumps = comp['jumps'] if 'jumps' in comp else jump_mask(P_raw)
     tone = comp.get('tone')
     if tone is not None:
         sm = smooth_line(np.c_[P_raw, tone], s['smooth'])
@@ -1015,7 +1038,7 @@ def check_settings(s):
     if s['smooth'] not in SMOOTH_LABELS.values():
         problems.append('Smooth curves must be off, light or strong.')
     if s['line_style'] not in LINE_STYLES:
-        problems.append('Line style must be flowing or classic.')
+        problems.append('Line style must be one of: ' + ', '.join(LINE_STYLES) + '.')
     if s['margin'] < 0:
         problems.append('The margin cannot be negative.')
     if s['paper'] == 'Custom' and (s['custom_w'] <= 0 or s['custom_h'] <= 0):
@@ -1074,7 +1097,7 @@ def main():
     ap.add_argument('--white-cutoff', type=float, default=DEFAULTS['white_cutoff'])
     ap.add_argument('--max-dark', type=float, default=DEFAULTS['max_dark'])
     ap.add_argument('--no-detail', action='store_true')
-    ap.add_argument('--line-style', default=DEFAULTS['line_style'], choices=list(LINE_STYLES))
+    ap.add_argument('--line-style', default=DEFAULTS['line_style'], choices=LINE_STYLES)
     ap.add_argument('--smooth', default=DEFAULTS['smooth'], choices=list(SMOOTH_LABELS.values()))
     ap.add_argument('--start', default=DEFAULTS['start_at'], choices=sorted(set(ENDPOINTS.values())))
     ap.add_argument('--end', default=DEFAULTS['end_at'], choices=sorted(set(ENDPOINTS.values())))

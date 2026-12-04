@@ -402,7 +402,7 @@ def test_line_styles_visit_every_point_with_fixed_ends(style, n):
 
 def test_check_settings_line_style():
     assert core.check_settings({**core.DEFAULTS, 'line_style': 'classic'}) == []
-    assert core.check_settings({**core.DEFAULTS, 'line_style': 'wiggly'}) == ['Line style must be flowing or classic.']
+    assert core.check_settings({**core.DEFAULTS, 'line_style': 'wiggly'}) == ['Line style must be one of: flowing, classic, circles, spiral, squiggle.']
 
 
 def test_unknown_line_style():
@@ -557,3 +557,41 @@ def test_speed_by_area_end_to_end(face, settings):
     text = open(r['files']['gcode']).read()
     assert ' F400' in text or ' F450' in text
     assert 'pen_mm' not in comp['compute_settings']
+
+
+# ----------------------------------------------------------------- line patterns
+@pytest.mark.parametrize('style', ['spiral', 'squiggle', 'circles'])
+def test_new_styles_make_one_line_inside_the_picture(face, settings, style):
+    s = {**settings, 'line_style': style, 'stipples': 3000, 'generations': 5}
+    comp = core.compute(face, s)
+    P = comp['path_px']
+    assert len(P) > 500 and len(comp['tone']) == len(P) and len(comp['jumps']) == len(P) - 1
+    assert P.min() >= -1 and P[:, 0].max() <= comp['W'] + 1 and P[:, 1].max() <= comp['H'] + 1
+    r = core.export(comp, s)
+    assert r['info']['area_errors'] == []
+
+
+def test_zigzag_is_longer_where_it_is_dark():
+    import line_styles
+    dens = np.zeros((200, 400))
+    dens[:, 200:] = 1.0                                       # right half dark
+    P = line_styles.squiggle_path(dens, 10)
+    seg = np.linalg.norm(np.diff(P, axis=0), axis=1)
+    mid = (P[:-1, 0] + P[1:, 0]) / 2
+    assert seg[mid > 230].sum() > 3 * seg[mid < 170].sum()
+
+
+def test_spiral_stays_in_the_inscribed_circle():
+    import line_styles
+    P = line_styles.spiral_path(np.full((300, 400), 0.5), 12)
+    r = np.linalg.norm(P - [200, 150], axis=1)
+    assert r.max() <= 150
+
+
+def test_circles_loop_round_each_dot():
+    import line_styles
+    dots = np.c_[np.arange(10) * 10.0, np.zeros(10)]
+    P, starts = line_styles.circles_path(dots)
+    assert len(starts) == 10
+    for i, k in enumerate(starts):
+        assert np.allclose(np.linalg.norm(P[k] - dots[i]), 4.5)

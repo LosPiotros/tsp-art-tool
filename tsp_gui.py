@@ -388,7 +388,9 @@ class App(tk.Tk):
             ttk.Combobox(f, textvariable=self.v[key], values=list(LABELLED[key]), state='readonly',
                          width=24).grid(row=12 + i, column=1, columnspan=2, sticky='w')
         ttk.Label(f, text='Flowing: smooth parallel runs, shortest line. Classic: like earlier\n'
-                          'versions. A fixed start or end makes the line a little longer.\n'
+                          'versions. Circles: a loop round every 4th dot. Spiral and Squiggle\n'
+                          'rows zig-zag where it is dark; Stipples sets their row spacing and\n'
+                          'Start / End at do not apply. A fixed start or end makes the line longer.\n'
                           'Smooth curves rounds the corners: faster plots (light about 13 %,\n'
                           'strong about 35 %) but 2x / 4x more G-code lines.',
                   foreground='#777').grid(row=16, column=0, columnspan=3, sticky='w')
