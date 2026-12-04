@@ -265,7 +265,7 @@ class App(tk.Tk):
             self.v[k].trace_add('write', lambda *_: self._drawing_changed())
         for k in ('stipples', 'start_at', 'end_at', 'line_style', 'pen_mm'):  # quick preview only
             self.v[k].trace_add('write', lambda *_: self._schedule_quick())
-        for k in PLACEMENT_KEYS + ('board_y_max',):                      # board + quick preview
+        for k in PLACEMENT_KEYS + ('area_y_max',):                      # board + quick preview
             self.v[k].trace_add('write', lambda *_: self.after_idle(self._paper_changed))
         for var in self.pv.values():                                     # cut-out and tone
             var.trace_add('write', lambda *_: self._prep_changed())
@@ -410,7 +410,7 @@ class App(tk.Tk):
         self._section(f, 9, 'Machine')
         self._row(f, 10, '$28 motor spacing', 'm28', 7)
         self._row(f, 11, '$29 home below motors', 'm29', 7)
-        self._row(f, 12, 'Board bottom (machine Y)', 'board_y_max', 7, '0 = no check')
+        self._row(f, 12, 'Area bottom (machine Y)', 'area_y_max', 7, 'firmware: 500')
         self._row(f, 13, 'Feed F mm/min', 'feed', 7)
         self._row(f, 14, '$120/$121 accel', 'accel', 7, 'time estimate')
         self._row(f, 15, '$11 junction dev.', 'jdev', 7, 'time estimate')
@@ -1040,7 +1040,7 @@ class App(tk.Tk):
             return
         px0 = s['paper_center_x'] - pw / 2 + m28 / 2      # paper top-left corner
         py0 = s['paper_top_y'] + m29
-        bottom = max(py0 + ph, m29, s['board_y_max']) + 40
+        bottom = max(py0 + ph, m29, s['area_y_max']) + 40
         k = min((cw - 60) / m28, (ch - 50) / bottom)
         ox, oy = (cw - m28 * k) / 2, 25
 
@@ -1048,7 +1048,7 @@ class App(tk.Tk):
             return ox + x * k, oy + y * k
 
         x_lo, x_hi = s['area_x_margin'], m28 - s['area_x_margin']
-        ymax = s['board_y_max'] if s['board_y_max'] > 0 else bottom
+        ymax = s['area_y_max']
         c.create_rectangle(*P(x_lo, s['area_y_min']), *P(x_hi, ymax), fill='#ffffff', outline='#9a9a9a',
                            dash=(4, 3))
         c.create_rectangle(*P(x_lo, s['area_y_min']), *P(x_hi, s['tension_y']), fill='#fde9cf', outline='')
@@ -1060,7 +1060,7 @@ class App(tk.Tk):
             x, y = P(mx, 0)
             c.create_rectangle(x - 7, y - 7, x + 7, y + 7, fill='#444', outline='')
         inside = (px0 >= x_lo and px0 + pw <= x_hi and py0 >= s['area_y_min']
-                  and (s['board_y_max'] <= 0 or py0 + ph <= s['board_y_max']))
+                  and py0 + ph <= s['area_y_max'])
         col = OK_COLOUR if inside else ERR_COLOUR
         c.create_rectangle(*P(px0, py0), *P(px0 + pw, py0 + ph), fill='#ffffff', outline=col, width=2)
         c.create_text(*P(px0 + pw / 2, py0 + ph + 4), anchor='n', text=f'paper {pw:.0f} x {ph:.0f} mm',

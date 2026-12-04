@@ -53,7 +53,8 @@ Read this first.
   No comments, no blank lines, no other commands. Consecutive duplicate points (after rounding) dropped.
 - Coordinates: G-code X=0 is home (middle of the board). Machine X = work X + $28/2,
   machine Y = work Y + $29 (Y grows downward). Firmware drawing area: machine X 60..$28-60,
-  machine Y >= 80 (Y < 150 = steep belts, warning only). Defaults $28=645, $29=160,
+  machine Y 80..500 (refused with error:33; Y < 150 = steep belts, warning only).
+  Defaults $28=645, $29=174.4, accel 100 ($120/$121), $11=0.010,
   paper centre X 0, paper top edge Y -37 (= old vpype `layout -m 0mm a4` + `translate -105mm -37mm`).
 - Windows 11, python.org Python. The .exe must build without optional packages (rembg optional).
 - Pure Python + numpy/scipy/pillow/opencv only (no numba, no compiled helpers) - decision 2026-12-04.

@@ -74,13 +74,13 @@ DEFAULTS: dict[str, Any] = {
     'paper_top_y': -37.0,
     # machine
     'm28': 645.0,
-    'm29': 160.0,
+    'm29': 174.4,
     'area_x_margin': 60.0,    # firmware: X allowed from 60 to $28-60 (machine coords)
     'area_y_min': 80.0,       # firmware Y_MIN (machine coords)
     'tension_y': 150.0,       # above this machine Y the belts get very steep
-    'board_y_max': 0.0,       # optional lowest reachable machine Y, 0 = no check
+    'area_y_max': 500.0,      # firmware Y_MAX (machine coords)
     'feed': 1200.0,
-    'accel': 150.0,
+    'accel': 100.0,
     'jdev': 0.010,
     'pause_before': True,
     'home_at_end': False,
@@ -122,7 +122,7 @@ def rembg_available():
     try:
         import rembg  # noqa: F401
         return True
-    except Exception:
+    except BaseException:   # a broken install can raise SystemExit, which is not an Exception
         return False
 
 
@@ -688,22 +688,20 @@ def check_area(P_work, s):
     x_lo = float(s['area_x_margin'])
     x_hi = float(s['m28']) - x_lo
     y_min = float(s['area_y_min'])
-    y_board = float(s['board_y_max'])
+    y_max = float(s['area_y_max'])
     y_tension = float(s['tension_y'])
     errors, warns = [], []
+    refused = 'The firmware refuses these moves with error:33.'
     nx = int(((M[:, 0] < x_lo) | (M[:, 0] > x_hi)).sum())
     ny = int((M[:, 1] < y_min).sum())
+    nb = int((M[:, 1] > y_max).sum())
     if nx:
         errors.append(f'{nx} points are outside the firmware X area ({x_lo:.0f}-{x_hi:.0f} mm machine X). '
-                      'The firmware skips them silently.')
+                      + refused)
     if ny:
-        errors.append(f'{ny} points are above the firmware limit (machine Y < {y_min:.0f} mm). '
-                      'The firmware skips them silently.')
-    if y_board > 0:
-        nb = int((M[:, 1] > y_board).sum())
-        if nb:
-            errors.append(f'{nb} points are below the bottom of the board '
-                          f'(machine Y > {y_board:.0f} mm).')
+        errors.append(f'{ny} points are above the firmware limit (machine Y < {y_min:.0f} mm). ' + refused)
+    if nb:
+        errors.append(f'{nb} points are below the firmware limit (machine Y > {y_max:.0f} mm). ' + refused)
     nt = int((M[:, 1] < y_tension).sum())
     if nt and not ny:
         warns.append(f'{nt} points are in the steep-belt zone near the top (machine Y < '
@@ -876,6 +874,8 @@ def check_settings(s):
         problems.append('Feed, acceleration and junction deviation must be above 0.')
     if s['m28'] <= 2 * s['area_x_margin'] or s['m29'] <= 0:
         problems.append('$28 must be more than 120 and $29 more than 0.')
+    if s['area_y_max'] <= s['area_y_min']:
+        problems.append('The area bottom (machine Y) must be below the top limit.')
     if s['line_style'] not in LINE_STYLES:
         problems.append('Line style must be flowing or classic.')
     if s['margin'] < 0:

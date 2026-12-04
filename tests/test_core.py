@@ -57,13 +57,19 @@ def test_paper_to_work_matches_old_vpype_translate():
 
 
 def test_work_to_machine():
-    M = core.work_to_machine(np.array([[0.0, 0.0], [-262.5, -80.0]]), core.DEFAULTS)
+    M = core.work_to_machine(np.array([[0.0, 0.0], [-262.5, -80.0]]), {**core.DEFAULTS, 'm29': 160.0})
     assert M.tolist() == [[322.5, 160.0], [60.0, 80.0]]
 
 
 # ----------------------------------------------------------------- area check
 def _area(points, **kw):
-    return core.check_area(np.array(points, float), {**core.DEFAULTS, **kw})
+    return core.check_area(np.array(points, float), {**core.DEFAULTS, 'm29': 160.0, **kw})
+
+
+def test_machine_defaults_match_the_board():
+    d = core.DEFAULTS
+    assert (d['m28'], d['m29'], d['accel'], d['jdev'], d['feed']) == (645.0, 174.4, 100.0, 0.010, 1200.0)
+    assert (d['area_x_margin'], d['area_y_min'], d['area_y_max']) == (60.0, 80.0, 500.0)
 
 
 def test_area_inside():
@@ -72,23 +78,35 @@ def test_area_inside():
 
 def test_area_outside_x():
     err, _ = _area([[0, 10], [263, 10], [-263, 10]])     # machine X 585.5 and 59.5
-    assert len(err) == 1 and '2 points' in err[0] and 'X area' in err[0]
+    assert len(err) == 1 and '2 points' in err[0] and 'X area' in err[0] and 'error:33' in err[0]
 
 
 def test_area_edges_are_allowed():
-    assert _area([[262.5, 10], [-262.5, 10], [0, -80]])[0] == []
+    assert _area([[262.5, 10], [-262.5, 10], [0, -80], [0, 340]])[0] == []
 
 
 def test_area_above_y_min():
     err, warn = _area([[0, -81], [0, 0]])
-    assert len(err) == 1 and 'above' in err[0]
+    assert len(err) == 1 and 'above' in err[0] and 'error:33' in err[0]
     assert warn == []            # no steep-zone warning when already an error
 
 
-def test_area_board_bottom():
-    assert _area([[0, 500]])[0] == []
-    err, _ = _area([[0, 500]], board_y_max=600)
-    assert len(err) == 1 and 'bottom' in err[0]
+def test_area_below_y_max():
+    err, _ = _area([[0, 340.1], [0, 400], [0, 0]])        # machine Y 500.1 and 560
+    assert len(err) == 1 and '2 points' in err[0] and 'below' in err[0] and 'error:33' in err[0]
+    assert _area([[0, 400]], area_y_max=600)[0] == []
+
+
+def test_a3_portrait_at_default_placement_is_too_low():
+    s = {**core.DEFAULTS, 'paper': 'A3'}
+    pw, ph = core.paper_size(s)
+    corners = core.paper_to_work(np.array([[0.0, 0.0], [pw, ph]]), s)
+    err, _ = core.check_area(corners, s)
+    assert any('below' in e for e in err)
+
+
+def test_settings_reject_inverted_y_area():
+    assert any('area bottom' in p for p in core.check_settings({'area_y_max': 70.0}))
 
 
 def test_area_steep_zone_warning():
