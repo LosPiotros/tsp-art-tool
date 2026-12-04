@@ -133,7 +133,8 @@ def result_report(r, s, changed=()):
     if changed:
         parts.append((f'Note: {", ".join(changed)} changed since the line was computed - '
                       'press Generate to apply those.\n', 'warn'))
-    parts.append((f'{info["stipples"]:,} dots, drawing {info["drawing_size_mm"]} mm on {info["paper_mm"]}. '
+    detail = 'detail' if s['line_style'] in core.PATTERN_STYLES else 'dots'
+    parts.append((f'{info["stipples"]:,} {detail}, drawing {info["drawing_size_mm"]} mm on {info["paper_mm"]}. '
                   f'Line {info["line_length_m"]} m, longest jump {info["longest_jump_mm"]} mm, '
                   f'{info["long_jumps"]} long jumps ({info["long_jumps_m"]} m, red in the Result view). '
                   f'Starts at {info["start_point"]}, ends at {info["end_point"]}.\n'
@@ -408,9 +409,10 @@ class App(tk.Tk):
             ttk.Combobox(f, textvariable=self.v[key], values=list(LABELLED[key]), state='readonly',
                          width=24).grid(row=12 + i, column=1, columnspan=2, sticky='w')
         ttk.Label(f, text='Flowing: smooth parallel runs, shortest line. Classic: like earlier\n'
-                          'versions. Circles: a loop round every 4th dot. Spiral and Squiggle\n'
-                          'rows zig-zag where it is dark; Stipples sets their row spacing and\n'
-                          'Start / End at do not apply. A fixed start or end makes the line longer.\n'
+                          'versions. Circles / Voronoi cells: a loop round every 4th dot.\n'
+                          'Spiral, Squiggle rows, Hilbert curve and Contour drawing do not\n'
+                          'use dots: Stipples sets their detail and Start / End at do not apply.\n'
+                          'A fixed start or end makes the line a little longer.\n'
                           'Smooth curves rounds the corners: faster plots (light about 13 %,\n'
                           'strong about 35 %) but 2x / 4x more G-code lines.',
                   foreground='#777').grid(row=16, column=0, columnspan=3, sticky='w')

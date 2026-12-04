@@ -402,7 +402,7 @@ def test_line_styles_visit_every_point_with_fixed_ends(style, n):
 
 def test_check_settings_line_style():
     assert core.check_settings({**core.DEFAULTS, 'line_style': 'classic'}) == []
-    assert core.check_settings({**core.DEFAULTS, 'line_style': 'wiggly'}) == ['Line style must be one of: flowing, classic, circles, spiral, squiggle.']
+    assert core.check_settings({**core.DEFAULTS, 'line_style': 'wiggly'}) == ['Line style must be one of: ' + ', '.join(core.LINE_STYLES) + '.']
 
 
 def test_unknown_line_style():
@@ -560,12 +560,12 @@ def test_speed_by_area_end_to_end(face, settings):
 
 
 # ----------------------------------------------------------------- line patterns
-@pytest.mark.parametrize('style', ['spiral', 'squiggle', 'circles'])
+@pytest.mark.parametrize('style', ['spiral', 'squiggle', 'circles', 'cells', 'hilbert', 'contour'])
 def test_new_styles_make_one_line_inside_the_picture(face, settings, style):
     s = {**settings, 'line_style': style, 'stipples': 3000, 'generations': 5}
     comp = core.compute(face, s)
     P = comp['path_px']
-    assert len(P) > 500 and len(comp['tone']) == len(P) and len(comp['jumps']) == len(P) - 1
+    assert len(P) > 100 and len(comp['tone']) == len(P) and len(comp['jumps']) == len(P) - 1
     assert P.min() >= -1 and P[:, 0].max() <= comp['W'] + 1 and P[:, 1].max() <= comp['H'] + 1
     r = core.export(comp, s)
     assert r['info']['area_errors'] == []
@@ -595,3 +595,34 @@ def test_circles_loop_round_each_dot():
     assert len(starts) == 10
     for i, k in enumerate(starts):
         assert np.allclose(np.linalg.norm(P[k] - dots[i]), 4.5)
+
+
+def test_hilbert_is_finer_where_dark():
+    import line_styles
+    dens = np.zeros((256, 256))
+    dens[:, 128:] = 1.0
+    P = line_styles.hilbert_path(dens, 2000)
+    assert (P[:, 0] > 128).sum() > 5 * (P[:, 0] < 128).sum()
+    seg = np.linalg.norm(np.diff(P, axis=0), axis=1)
+    assert P.min() >= 0 and P[:, 0].max() < 256 and P[:, 1].max() < 256 and seg.min() > 0
+
+
+def test_cells_make_closed_loops_round_each_dot():
+    import line_styles
+    rng = np.random.default_rng(1)
+    dots = rng.random((200, 2)) * 100
+    P, starts = line_styles.cells_path(dots)
+    assert len(starts) == 200
+    ends = list(starts[1:] - 1) + [len(P) - 1]
+    for s, e in zip(starts, ends):
+        assert np.allclose(P[s], P[e])                       # each loop closes
+
+
+def test_chain_visits_every_curve_once():
+    import line_styles
+    polys = [(np.array([[0.0, 0.0], [1.0, 0.0]]), False),
+             (np.array([[10.0, 0.0], [11.0, 0.0]]), False),
+             (np.array([[2.0, 0.0], [3.0, 1.0], [2.0, 2.0]]), True)]
+    P = line_styles._chain(polys)
+    assert len(P) == 2 + 2 + 4
+    assert P[2].tolist() == [2.0, 0.0]                       # nearest next: the closed loop

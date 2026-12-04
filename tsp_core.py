@@ -40,10 +40,14 @@ PAPERS = {  # portrait width, height in mm
 
 # Line styles: key -> Or-opt pruning factor (classic needs a looser limit to stay as short as before)
 TSP_STYLES = {'flowing': 1.0, 'classic': 1.5}     # TSP start route -> Or-opt reach
-LINE_STYLES = ('flowing', 'classic', 'circles', 'spiral', 'squiggle')
+LINE_STYLES = ('flowing', 'classic', 'circles', 'cells', 'spiral', 'squiggle', 'hilbert', 'contour')
 LINE_STYLE_LABELS = {'Flowing (shorter line)': 'flowing', 'Classic (as before)': 'classic',
-                     'Circles (loops, halftone look)': 'circles', 'Spiral': 'spiral',
-                     'Squiggle rows': 'squiggle'}
+                     'Circles (loops, halftone look)': 'circles',
+                     'Voronoi cells (stained glass)': 'cells', 'Spiral': 'spiral',
+                     'Squiggle rows': 'squiggle', 'Hilbert curve (maze look)': 'hilbert',
+                     'Contour drawing (sketch)': 'contour'}
+LOOP_STYLES = ('circles', 'cells')         # a loop round every CIRCLE_SHARE-th dot
+PATTERN_STYLES = ('spiral', 'squiggle', 'hilbert', 'contour')   # no stippling, no TSP
 LINE_SPACING = 1.6     # spiral / squiggle: row spacing = this x the spacing of the same number of
                        # dots spread over the whole picture
 CIRCLE_SHARE = 4       # circles: one loop per this many stipples
@@ -834,13 +838,22 @@ def compute(gray, s, progress=_noop, cancel=None, quick=False, log=_noop):
     progress(0.0, 'Step 1 of 3 - reading the image')
     dens = density(gray, res, s, log, mm_per_px_at(gray, res, s))
     H, W = dens.shape
-    if style in ('spiral', 'squiggle'):
+    if style in PATTERN_STYLES:
         progress(0.5, 'Step 2 of 3 - drawing the line')
         spacing = LINE_SPACING * math.sqrt(W * H / n)
-        path = (line_styles.spiral_path if style == 'spiral' else line_styles.squiggle_path)(dens, spacing)
-        jumps = np.zeros(len(path) - 1, bool)                  # a line pattern has no jumps
+        if style == 'spiral':
+            path = line_styles.spiral_path(dens, spacing)
+        elif style == 'squiggle':
+            path = line_styles.squiggle_path(dens, spacing)
+        elif style == 'hilbert':
+            path = line_styles.hilbert_path(dens, n)
+        else:
+            g = np.asarray(gray.resize((W, H), Image.Resampling.LANCZOS), np.uint8)
+            path = line_styles.contour_path(g, dens, n)
+        # spiral, rows and the Hilbert curve have no jumps; the contour joins are its jumps
+        jumps = jump_mask(path) if style == 'contour' else np.zeros(len(path) - 1, bool)
     else:
-        dots = max(10, n // CIRCLE_SHARE) if style == 'circles' else n
+        dots = max(10, n // CIRCLE_SHARE) if style in LOOP_STYLES else n
         if (dens > 0).sum() < dots * 4:
             raise ValueError('The image has too little dark area for that many dots. '
                              'Lower the stipples or the white cutoff.')
@@ -848,11 +861,11 @@ def compute(gray, s, progress=_noop, cancel=None, quick=False, log=_noop):
         st = _endpoint(pts, s['start_at'], W, H, s)
         en = _endpoint(pts, s['end_at'], W, H, s)
         order = tsp_path(pts, stage(0.88, 0.97, 'Step 3 of 3 - finding the line'), cancel, st, en,
-                         style='flowing' if style == 'circles' else style)
+                         style='flowing' if style in LOOP_STYLES else style)
         path = pts[order]
         jumps = jump_mask(path)
-        if style == 'circles':
-            path, starts = line_styles.circles_path(path)
+        if style in LOOP_STYLES:
+            path, starts = (line_styles.circles_path if style == 'circles' else line_styles.cells_path)(path)
             # the move into loop i+1 starts where loop i ends, one point before loop i+1 starts
             jumps = np.isin(np.arange(len(path) - 1), starts[1:][jumps] - 1)
     keys = ['stipples', 'generations', 'gamma', 'white_cutoff', 'detail', 'max_dark', 'start_at',
