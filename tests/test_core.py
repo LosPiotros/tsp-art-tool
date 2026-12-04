@@ -504,3 +504,56 @@ def test_smooth_setting_is_checked_and_applied_on_place(face, settings):
     n_off = len(core.place(comp, settings)['P_paper'])
     n_light = len(core.place(comp, {**settings, 'smooth': 'light'})['P_paper'])
     assert n_light == 2 * n_off - 2
+
+
+# ----------------------------------------------------------------- tone model and speed by area
+def test_ink_level_grows_with_dots_and_pen():
+    dark = np.full((100, 100), 0.5)
+    lo = core.ink_level(dark, 1000, 0.1, 1.0)
+    assert 0 < lo < core.ink_level(dark, 4000, 0.1, 1.0) < 1
+    assert lo < core.ink_level(dark, 1000, 0.3, 1.0)
+    assert core.ink_level(dark, 10 ** 9, 0.5, 1.0) == 0.995       # more than enough dots
+
+
+def test_ink_tone_is_monotonic(face, settings):
+    d = core.density(face, 200, {**settings, 'tone_model': 'ink'}, mm_per_px=1.0)
+    g = np.asarray(face.resize((200, 200)), float)
+    assert d.max() == 1.0
+    assert d[g < 50].mean() > d[(g > 100) & (g < 200)].mean() > d[g > 250].mean()
+
+
+def test_point_feeds_off_and_range():
+    tone = np.linspace(0, 1, 101)
+    assert core.point_feeds(tone, core.DEFAULTS) is None
+    f = core.point_feeds(tone, {**core.DEFAULTS, 'feed_dark': 400.0})
+    assert f[0] == 1200 and f[-1] == 400 and np.all(np.diff(f) <= 0)
+    assert np.all(f % core.FEED_STEP == 0)
+
+
+def test_point_feeds_do_not_flicker():
+    tone = 0.5 + 0.02 * np.sin(np.arange(500))                    # tiny wobble around one value
+    f = core.point_feeds(tone, {**core.DEFAULTS, 'feed_dark': 400.0})
+    assert len(np.unique(f)) == 1
+
+
+def test_gcode_writes_f_only_where_speed_changes():
+    P = np.c_[np.arange(6) * 1.0, np.zeros(6)]
+    feeds = np.array([1200, 1200, 800, 800, 800, 1200.0])
+    g = core.gcode_lines(P, {**core.DEFAULTS, 'pause_before': False}, feeds)
+    assert g[:3] == ['G21', 'G90', 'G1 F1200']
+    assert [l for l in g if ' F' in l and l.startswith('G1 X')] == ['G1 X2.00 Y0.00 F800', 'G1 X5.00 Y0.00 F1200']
+
+
+def test_slower_feed_in_dark_areas_takes_longer():
+    P = np.c_[np.arange(300) * 3.0, np.zeros(300)]
+    assert core.plot_minutes(P, np.full(300, 300.0), 100, 0.01) > core.plot_minutes(P, 1200.0, 100, 0.01)
+
+
+def test_speed_by_area_end_to_end(face, settings):
+    s = {**settings, 'stipples': 2000, 'generations': 5, 'feed_dark': 400.0}
+    comp = core.compute(face, s)
+    assert len(comp['tone']) == len(comp['path_px'])
+    r = core.export(comp, s)
+    text = open(r['files']['gcode']).read()
+    assert ' F400' in text or ' F450' in text
+    assert 'pen_mm' not in comp['compute_settings']

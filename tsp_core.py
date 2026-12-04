@@ -21,6 +21,7 @@ from typing import Any
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageOps
+from scipy.ndimage import gaussian_filter
 from scipy.spatial import cKDTree
 
 try:
@@ -39,6 +40,8 @@ PAPERS = {  # portrait width, height in mm
 LINE_STYLES = {'flowing': 1.0, 'classic': 1.5}
 LINE_STYLE_LABELS = {'Flowing (shorter line)': 'flowing', 'Classic (as before)': 'classic'}
 SMOOTH_LABELS = {'Off': 'off', 'Light': 'light', 'Strong': 'strong'}
+TONE_LABELS = {'Gamma (set by hand)': 'gamma', 'Ink-aware (pen width and dots)': 'ink'}
+FEED_STEP = 50.0       # speed by area: F values are rounded to this many mm/min
 JUMP_FACTOR = 5.0      # a move longer than this many local dot spacings is a "jump"
 COARSE_SHARE = 0.7          # share of stippling iterations done at half size
 COARSE_MIN_SIDE = 200       # no coarse phase below this half-size side (quick preview etc.)
@@ -58,6 +61,7 @@ DEFAULTS: dict[str, Any] = {
     'stipples': 30000,
     'generations': 50,
     'gamma': 2.5,
+    'tone_model': 'gamma',    # 'gamma' or 'ink' (from pen width, dots and paper size)
     'white_cutoff': 0.02,
     'detail': True,
     'max_dark': 1.0,          # 1 = no limit; lower keeps texture in black areas
@@ -83,6 +87,7 @@ DEFAULTS: dict[str, Any] = {
     'tension_y': 150.0,       # above this machine Y the belts get very steep
     'area_y_max': 500.0,      # firmware Y_MAX (machine coords)
     'feed': 1200.0,
+    'feed_dark': 1200.0,      # speed by area: F in the darkest parts (= feed: one speed)
     'accel': 100.0,
     'jdev': 0.010,
     'pause_before': True,
@@ -263,8 +268,32 @@ def prepare(im, prep, mask=None):
 
 
 # =========================================================================== density
-def density(gray, res, s, log=_noop):
-    """Grey PIL image -> dot density 0..1 (darker = more dots)."""
+def ink_level(dark, n, pen_mm, mm_per_px):
+    """Ink-aware tone: the darkest point c (0..1) that n dots can reach with this pen.
+    A TSP line through dots spaced d mm apart covers about 1 - exp(-pen/d) of the paper, and
+    d = 1/sqrt(dots per mm2). Asking for coverage c*dark everywhere needs dot density
+    (-ln(1 - c*dark))^2 / pen^2; c is chosen so that these add up to n dots."""
+    area = mm_per_px ** 2
+    need = n * pen_mm ** 2
+
+    def dots_for(c):
+        return float((np.log1p(-c * dark) ** 2).sum()) * area
+
+    if dots_for(0.995) <= need:
+        return 0.995
+    lo, hi = 0.0, 0.995
+    for _ in range(40):
+        mid = (lo + hi) / 2
+        if dots_for(mid) < need:
+            lo = mid
+        else:
+            hi = mid
+    return lo
+
+
+def density(gray, res, s, log=_noop, mm_per_px=None):
+    """Grey PIL image -> dot density 0..1 (darker = more dots). The ink-aware tone model needs
+    mm_per_px (paper mm per pixel at this resolution); without it gamma is used."""
     h = max(1, round(res * gray.height / gray.width))
     g = np.asarray(gray.resize((res, h), Image.Resampling.LANCZOS), np.uint8)
     if s['detail']:
@@ -279,14 +308,25 @@ def density(gray, res, s, log=_noop):
     cut = float(s['white_cutoff'])
     dark = np.clip(((1 - light) - cut) / (1 - cut), 0, 1)
     dark = np.minimum(dark, float(s['max_dark']))
+    if s.get('tone_model') == 'ink' and mm_per_px:
+        c = ink_level(dark, int(s['stipples']), float(s['pen_mm']), mm_per_px)
+        log(f'Ink-aware tone: the darkest areas reach about {c * 100:.0f} % ink cover')
+        d = np.log1p(-c * dark) ** 2
+        return d / max(float(d.max()), 1e-12)
     # darkness on paper grows with the square root of the dot density,
     # so the tone curve (gamma) needs to be well above 1 for real contrast
     return dark ** float(s['gamma'])
 
 
+def mm_per_px_at(gray, res, s):
+    """Paper mm per pixel when gray is worked on at width res (for the ink-aware tone)."""
+    h = max(1, round(res * gray.height / gray.width))
+    return fit_params(res, h, s)[0]
+
+
 def density_view(gray, s, size=700):
     """What the dots see, as a picture (black = most dots)."""
-    d = density(gray, size, s)
+    d = density(gray, size, s, mm_per_px=mm_per_px_at(gray, size, s))
     d = d / max(d.max(), 1e-6)
     return Image.fromarray((255 - d * 255).astype(np.uint8), 'L')
 
@@ -634,14 +674,15 @@ def smooth_line(P, strength):
         a, b, c = P[:-2], P[1:-1], P[2:]
         q1 = b + 0.25 * (a - b)
         q2 = b + 0.25 * (c - b)
-        mid = np.stack([q1, q2], 1).reshape(-1, 2)
+        mid = np.stack([q1, q2], 1).reshape(-1, P.shape[1])
         P = np.concatenate([P[:1], mid, P[-1:]])
     return P
 
 
 # =========================================================================== plot time
 def plot_minutes(P, feed, accel, jdev):
-    """Rough GRBL-style planner simulation (junction deviation + trapezoids)."""
+    """Rough GRBL-style planner simulation (junction deviation + trapezoids).
+    feed: mm/min, one value or one per point (the F of the move that ends there)."""
     dv = np.diff(P, axis=0)
     L = np.linalg.norm(dv, axis=1)
     m = L > 1e-6
@@ -649,7 +690,7 @@ def plot_minutes(P, feed, accel, jdev):
     if len(L) == 0:
         return 0.0
     u = dv / L[:, None]
-    v = feed / 60.0
+    v = np.broadcast_to(np.asarray(feed, np.float64) / 60.0, (len(P),))[1:][m]
     n = len(L)
     vj2 = np.zeros(n + 1)
     cos = -(u[:-1] * u[1:]).sum(1)
@@ -657,7 +698,7 @@ def plot_minutes(P, feed, accel, jdev):
     # (cos clamped to -0.999999); a full reversal stops
     s2 = np.sqrt(0.5 * (1 - np.clip(cos, -0.999999, 1)))
     vj = np.where(cos > 0.999999, 0.0, accel * jdev * s2 / np.maximum(1 - s2, 1e-9))
-    vj2[1:n] = np.minimum(vj, v * v)
+    vj2[1:n] = np.minimum(vj, np.minimum(v[:-1], v[1:]) ** 2)
     for i in range(n - 1, -1, -1):
         vj2[i] = min(vj2[i], vj2[i + 1] + 2 * accel * L[i])
     for i in range(n):
@@ -774,7 +815,7 @@ def compute(gray, s, progress=_noop, cancel=None, quick=False, log=_noop):
         return lambda f, t: progress(a + (b - a) * f, f'{label}: {t}')
 
     progress(0.0, 'Step 1 of 3 - reading the image')
-    dens = density(gray, res, s, log)
+    dens = density(gray, res, s, log, mm_per_px_at(gray, res, s))
     H, W = dens.shape
     if (dens > 0).sum() < n * 4:
         raise ValueError('The image has too little dark area for that many dots. '
@@ -784,10 +825,39 @@ def compute(gray, s, progress=_noop, cancel=None, quick=False, log=_noop):
     en = _endpoint(pts, s['end_at'], W, H, s)
     order = tsp_path(pts, stage(0.88, 0.97, 'Step 3 of 3 - finding the line'), cancel, st, en,
                      style=s['line_style'])
-    return {'path_px': pts[order], 'W': W, 'H': H, 'stipples': n,
-            'compute_settings': {k: s[k] for k in ('stipples', 'generations', 'gamma', 'white_cutoff',
-                                                   'detail', 'max_dark', 'start_at', 'end_at',
-                                                   'line_style')}}
+    path = pts[order]
+    keys = ['stipples', 'generations', 'gamma', 'white_cutoff', 'detail', 'max_dark', 'start_at',
+            'end_at', 'line_style', 'tone_model'] + (['pen_mm'] if s['tone_model'] == 'ink' else [])
+    return {'path_px': path, 'tone': point_tone(dens, path, n), 'W': W, 'H': H, 'stipples': n,
+            'compute_settings': {k: s[k] for k in keys}}
+
+
+def point_tone(dens, P, n):
+    """Darkness 0..1 around each point of the line: the density map blurred over a few dot
+    spacings, so the speed changes gently."""
+    spacing = math.sqrt(max(int((dens > 0).sum()), 1) / max(n, 1))
+    blur = gaussian_filter(dens.astype(np.float32), sigma=max(1.0, 2 * spacing))
+    blur /= max(float(blur.max()), 1e-12)
+    H, W = dens.shape
+    xi = np.clip(P[:, 0].astype(int), 0, W - 1)
+    yi = np.clip(P[:, 1].astype(int), 0, H - 1)
+    return blur[yi, xi].astype(np.float64)
+
+
+def point_feeds(tone, s):
+    """F for each point: s['feed'] in white areas down to s['feed_dark'] in the darkest,
+    rounded to FEED_STEP. The speed only changes when the target is at least two steps away,
+    so the G-code does not flicker between two values. None when both feeds are the same."""
+    f0, f1 = float(s['feed']), float(s['feed_dark'])
+    if tone is None or abs(f0 - f1) < 1e-9:
+        return None
+    want = (f0 + (f1 - f0) * np.clip(tone, 0, 1)).tolist()
+    out, cur = [], round(want[0] / FEED_STEP) * FEED_STEP
+    for w in want:
+        if abs(w - cur) >= 2 * FEED_STEP:
+            cur = round(w / FEED_STEP) * FEED_STEP
+        out.append(max(cur, FEED_STEP))
+    return np.array(out)
 
 
 def render(P_paper, pw, ph, pen_mm=0.1, px_per_mm=10, tone_from=None):
@@ -812,17 +882,28 @@ def mark_jumps(img, segments, px_per_mm, pen_mm=0.1):
     return out
 
 
-def gcode_lines(P_work, s):
+def gcode_lines(P_work, s, feeds=None):
     """Same format as the vpype no_lift / no_lift_pause profiles, without comments
-    (keeps GRBL 0.9j happy)."""
+    (keeps GRBL 0.9j happy). feeds: optional F per point (speed by area); a line gets an F
+    word only where the speed changes."""
     R = np.round(P_work, 2)
     keep = np.r_[True, np.any(np.diff(R, axis=0) != 0, axis=1)]
     R = R[keep]
-    out = ['G21', 'G90', f'G1 F{float(s["feed"]):.0f}']
+    F = None if feeds is None else np.asarray(feeds)[keep]
+    out = ['G21', 'G90', f'G1 F{float(s["feed"] if F is None else F[0]):.0f}']
     x0, y0 = R[0]
     if s['pause_before']:
         out += [f'G0 X{x0:.2f} Y{y0:.2f}', 'M0']
-    out += [f'G1 X{x:.2f} Y{y:.2f}' for x, y in R]
+    if F is None:
+        out += [f'G1 X{x:.2f} Y{y:.2f}' for x, y in R]
+    else:
+        last = F[0]
+        for (x, y), f in zip(R.tolist(), F.tolist()):
+            if f != last:
+                out.append(f'G1 X{x:.2f} Y{y:.2f} F{f:.0f}')
+                last = f
+            else:
+                out.append(f'G1 X{x:.2f} Y{y:.2f}')
     if s['home_at_end']:
         out += ['M0', 'G0 X0.00 Y0.00']
     out.append('M2')
@@ -845,7 +926,13 @@ def place(comp, s):
     sc, ox, oy = fit_params(comp['W'], comp['H'], s)
     P_raw = comp['path_px'] * sc + [ox, oy]
     jumps = jump_mask(P_raw)
-    P_paper = smooth_line(P_raw, s['smooth'])
+    tone = comp.get('tone')
+    if tone is not None:
+        sm = smooth_line(np.c_[P_raw, tone], s['smooth'])
+        P_paper, tone = sm[:, :2], sm[:, 2]
+    else:
+        P_paper = smooth_line(P_raw, s['smooth'])
+    feeds = point_feeds(tone, s)
     P_work = paper_to_work(P_paper, s)
     errors, warns = check_area(P_work, s)
     seg = np.linalg.norm(np.diff(P_paper, axis=0), axis=1)
@@ -858,8 +945,8 @@ def place(comp, s):
         'longest_jump_mm': round(float(seg.max()), 1) if len(seg) else 0,
         'long_jumps': int(jumps.sum()),
         'long_jumps_m': round(float(np.linalg.norm(np.diff(P_raw, axis=0), axis=1)[jumps].sum()) / 1000, 2),
-        'estimated_plot_min': round(plot_minutes(P_paper, float(s['feed']), float(s['accel']),
-                                                 float(s['jdev']))),
+        'estimated_plot_min': round(plot_minutes(P_paper, float(s['feed']) if feeds is None else feeds,
+                                                 float(s['accel']), float(s['jdev']))),
         'gcode_x_range': f'{P_work[:, 0].min():.1f} .. {P_work[:, 0].max():.1f}',
         'gcode_y_range': f'{P_work[:, 1].min():.1f} .. {P_work[:, 1].max():.1f}',
         'start_point': f'X{P_work[0, 0]:.1f} Y{P_work[0, 1]:.1f}',
@@ -869,7 +956,7 @@ def place(comp, s):
     }
     jump_segments = np.stack([P_raw[:-1][jumps], P_raw[1:][jumps]], 1)
     return {'P_paper': P_paper, 'P_work': P_work, 'paper': (pw, ph), 'info': info,
-            'jump_segments': jump_segments}
+            'jump_segments': jump_segments, 'feeds': feeds}
 
 
 def output_dirs(s):
@@ -917,8 +1004,10 @@ def check_settings(s):
         problems.append('White cutoff must be from 0 to just below 1.')
     if not 0 < s['max_dark'] <= 1:
         problems.append('Darkness limit must be above 0 and at most 1.')
-    if s['feed'] <= 0 or s['accel'] <= 0 or s['jdev'] <= 0:
-        problems.append('Feed, acceleration and junction deviation must be above 0.')
+    if s['feed'] <= 0 or s['feed_dark'] <= 0 or s['accel'] <= 0 or s['jdev'] <= 0:
+        problems.append('Feeds, acceleration and junction deviation must be above 0.')
+    if s['tone_model'] not in TONE_LABELS.values():
+        problems.append('Tone curve must be gamma or ink.')
     if s['m28'] <= 2 * s['area_x_margin'] or s['m29'] <= 0:
         problems.append('$28 must be more than 120 and $29 more than 0.')
     if s['area_y_max'] <= s['area_y_min']:
@@ -953,7 +1042,7 @@ def export(comp, s, prep=None, prepared=None):
         'settings': os.path.join(out_dir, name + '_settings.txt'),
     }
     with open(files['gcode'], 'w', newline='\n') as f:
-        f.write('\n'.join(gcode_lines(pl['P_work'], s)) + '\n')
+        f.write('\n'.join(gcode_lines(pl['P_work'], s, pl['feeds'])) + '\n')
     write_svg(files['svg'], pl['P_paper'], pw, ph, float(s['pen_mm']))
     preview = render(pl['P_paper'], pw, ph, float(s['pen_mm']))
     preview.save(files['preview'])

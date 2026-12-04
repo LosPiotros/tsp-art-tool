@@ -27,7 +27,7 @@ PRESETS = os.path.join(HOME, '.tsp_gui_presets.json')
 TITLE = 'TSP art for the polargraph'
 # settings shown in a drop-down by a readable label but stored as a short key
 LABELLED = {'start_at': core.ENDPOINTS, 'end_at': core.ENDPOINTS, 'line_style': core.LINE_STYLE_LABELS,
-            'smooth': core.SMOOTH_LABELS}
+            'smooth': core.SMOOTH_LABELS, 'tone_model': core.TONE_LABELS}
 TONE_KEYS = ('soft', 'brightness', 'contrast')  # picture tone sliders
 # settings that move the line on the board: a result needs Re-export after a change
 PLACEMENT_KEYS = ('paper', 'orientation', 'custom_w', 'custom_h', 'margin', 'paper_center_x',
@@ -263,7 +263,7 @@ class App(tk.Tk):
                      'quick preview.  4. Choose paper and placement.  5. Generate.\n', None)])
 
         # live updates
-        for k in ('gamma', 'white_cutoff', 'detail', 'max_dark'):       # dots view + quick preview
+        for k in ('gamma', 'white_cutoff', 'detail', 'max_dark', 'tone_model'):  # dots view + preview
             self.v[k].trace_add('write', lambda *_: self._drawing_changed())
         for k in ('stipples', 'start_at', 'end_at', 'line_style', 'pen_mm', 'smooth'):  # quick preview
             self.v[k].trace_add('write', lambda *_: self._schedule_quick())
@@ -370,25 +370,28 @@ class App(tk.Tk):
         self.suggest_lbl.pack(side='left', padx=6)
 
         self._section(f, 4, 'Tone')
-        self._row(f, 5, 'Contrast (gamma)', 'gamma', 6, 'higher = more contrast')
+        ttk.Label(f, text='Tone curve').grid(row=10, column=0, sticky='w', pady=2)
+        ttk.Combobox(f, textvariable=self.v['tone_model'], values=list(LABELLED['tone_model']),
+                     state='readonly', width=24).grid(row=10, column=1, columnspan=2, sticky='w')
+        self._row(f, 5, 'Contrast (gamma)', 'gamma', 6, 'gamma curve only')
         self._row(f, 6, 'White cutoff', 'white_cutoff', 6, '0-1, lighter = no dots')
         self._row(f, 7, 'Darkness limit', 'max_dark', 6, '1 = off, 0.7 = softer blacks')
         ttk.Checkbutton(f, text='Detail boost (brings out eyes etc.)', variable=self.v['detail']).grid(
             row=8, column=0, columnspan=3, sticky='w')
         self._row(f, 9, 'Generations', 'generations', 6, 'stippling iterations')
 
-        self._section(f, 10, 'Line')
+        self._section(f, 11, 'Line')
         rows = (('Line style', 'line_style'), ('Start at', 'start_at'), ('End at', 'end_at'),
                 ('Smooth curves', 'smooth'))
         for i, (lab, key) in enumerate(rows):
-            ttk.Label(f, text=lab).grid(row=11 + i, column=0, sticky='w', pady=2)
+            ttk.Label(f, text=lab).grid(row=12 + i, column=0, sticky='w', pady=2)
             ttk.Combobox(f, textvariable=self.v[key], values=list(LABELLED[key]), state='readonly',
-                         width=24).grid(row=11 + i, column=1, columnspan=2, sticky='w')
+                         width=24).grid(row=12 + i, column=1, columnspan=2, sticky='w')
         ttk.Label(f, text='Flowing: smooth parallel runs, shortest line. Classic: like earlier\n'
                           'versions. A fixed start or end makes the line a little longer.\n'
                           'Smooth curves rounds the corners: faster plots (light about 13 %,\n'
                           'strong about 35 %) but 2x / 4x more G-code lines.',
-                  foreground='#777').grid(row=15, column=0, columnspan=3, sticky='w')
+                  foreground='#777').grid(row=16, column=0, columnspan=3, sticky='w')
 
     # ------------------------------------------------------------------ tab: paper & board
     def _tab_board(self, nb):
@@ -417,12 +420,13 @@ class App(tk.Tk):
         self._row(f, 11, '$29 home below motors', 'm29', 7)
         self._row(f, 12, 'Area bottom (machine Y)', 'area_y_max', 7, 'firmware: 500')
         self._row(f, 13, 'Feed F mm/min', 'feed', 7)
-        self._row(f, 14, '$120/$121 accel', 'accel', 7, 'time estimate')
-        self._row(f, 15, '$11 junction dev.', 'jdev', 7, 'time estimate')
+        self._row(f, 14, 'Feed in darkest areas', 'feed_dark', 7, 'speed by area; = Feed: off')
+        self._row(f, 15, '$120/$121 accel', 'accel', 7, 'time estimate')
+        self._row(f, 16, '$11 junction dev.', 'jdev', 7, 'time estimate')
         ttk.Checkbutton(f, text='Pause at the start point to insert the pen (M0)',
-                        variable=self.v['pause_before']).grid(row=16, column=0, columnspan=3, sticky='w')
+                        variable=self.v['pause_before']).grid(row=17, column=0, columnspan=3, sticky='w')
         ttk.Checkbutton(f, text='At the end: pause, then go home (remove the pen)',
-                        variable=self.v['home_at_end']).grid(row=17, column=0, columnspan=3, sticky='w')
+                        variable=self.v['home_at_end']).grid(row=18, column=0, columnspan=3, sticky='w')
 
     # ------------------------------------------------------------------ tab: output
     def _tab_output(self, nb):
