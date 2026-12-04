@@ -283,3 +283,37 @@ def test_project_save_open_and_simulator(app, tmp_path, monkeypatch):
     assert app.comp is not None and str(app.reexp_btn['state']) == 'normal'
     app._reexport()
     assert app.result is not None and not app.boxes
+
+
+def test_old_settings_keep_one_speed():
+    import tsp_gui
+    assert tsp_gui.with_one_speed({'feed': 800.0}) == {'feed': 800.0, 'feed_dark': 800.0}
+    assert tsp_gui.with_one_speed({'feed': 800.0, 'feed_dark': 400.0})['feed_dark'] == 400.0
+    assert tsp_gui.with_one_speed({'gamma': 2.0}) == {'gamma': 2.0}
+
+
+def test_open_picture_is_refused_while_busy(app, tmp_path):
+    photo, _ = make_photo(200)
+    path = tmp_path / 'b.png'
+    photo.save(path)
+    app.busy = True
+    app._open_picture(str(path))
+    assert app.photo_raw is None
+    app.busy = False
+
+
+def test_project_uses_its_own_picture_when_the_file_changed(app, tmp_path, monkeypatch):
+    import tsp_gui
+    photo, _ = make_photo(300)
+    path = tmp_path / 'same name.png'
+    photo.save(path)
+    app._open_picture(str(path))
+    app.update()
+    proj = tmp_path / 'c.tspart'
+    monkeypatch.setattr(tsp_gui.filedialog, 'asksaveasfilename', lambda **k: str(proj))
+    app._save_project()
+    make_photo(300, seed=5)[0].rotate(90).save(path)          # another photo, same file name
+    monkeypatch.setattr(tsp_gui.filedialog, 'askopenfilename', lambda **k: str(proj))
+    app._open_project()
+    assert app.v['image'].get() != str(path)
+    assert open(app.v['image'].get(), 'rb').read() != path.read_bytes()

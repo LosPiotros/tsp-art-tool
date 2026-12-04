@@ -85,12 +85,20 @@ def fit_size(w, h, max_w, max_h):
     return k, max(1, int(w * k)), max(1, int(h * k))
 
 
+def with_one_speed(values):
+    """Settings saved before speed by area existed have a feed but no feed_dark: give them
+    feed_dark = feed, so speed by area stays off for them."""
+    if 'feed' in values and 'feed_dark' not in values:
+        values = {**values, 'feed_dark': values['feed']}
+    return values
+
+
 def saved_settings():
     """DEFAULTS, updated with the settings remembered by the last Generate."""
     s = dict(core.DEFAULTS)
     try:
         with open(CONFIG) as f:
-            s.update({k: v for k, v in json.load(f).items() if k in core.DEFAULTS})
+            s.update({k: v for k, v in with_one_speed(json.load(f)).items() if k in core.DEFAULTS})
     except Exception:
         pass
     return s
@@ -581,7 +589,7 @@ class App(tk.Tk):
             return
         # back to the defaults (except the folders) first, so the preset is complete
         vals = {k: core.DEFAULTS[k] for k in PRESET_KEYS if k not in ('out_dir', 'gcode_dir')}
-        vals.update(p)
+        vals.update(with_one_speed(p))
         self._apply(vals)
         self.status.configure(text=f'Preset "{name}" loaded')
 
@@ -623,6 +631,10 @@ class App(tk.Tk):
             self._open_picture(p)
 
     def _open_picture(self, path):
+        if self.busy:
+            self.status.configure(text='Wait until the current job is finished (or Cancel it), '
+                                       'then open the picture.')
+            return
         try:
             self.photo_raw = core.load_photo(path)
         except Exception as e:
@@ -1175,7 +1187,8 @@ class App(tk.Tk):
             messagebox.showerror('Open project', str(e))
             return
         pic = d['picture_path']
-        if not os.path.isfile(pic):     # the picture moved: put the copy from the project next to it
+        if not os.path.isfile(pic) or open(pic, 'rb').read() != d['picture']:
+            # the picture moved or changed: use the copy saved in the project, next to it
             pic = os.path.splitext(path)[0] + '_picture' + os.path.splitext(d['picture_name'])[1]
             with open(pic, 'wb') as f:
                 f.write(d['picture'])
