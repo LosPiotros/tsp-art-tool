@@ -1,0 +1,969 @@
+#!/usr/bin/env python3
+"""
+tsp_core.py - photo -> single-line TSP drawing -> G-code for the polargraph.
+
+The engine behind tsp_gui.py. It can also run on its own for an image that is
+already cropped and on a white background:
+
+    python tsp_core.py "cat cutout.png" --stipples 40000 --paper A4
+
+Needs: pip install numpy scipy pillow opencv-python
+Optional: pip install rembg   (automatic AI background removal in the window)
+"""
+import argparse
+import datetime
+import json
+import math
+import os
+import re
+import time
+from typing import Any
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageOps
+from scipy.spatial import cKDTree
+
+try:
+    import cv2
+except ImportError:
+    cv2 = None
+
+PAPERS = {  # portrait width, height in mm
+    'A5': (148, 210),
+    'A4': (210, 297),
+    'A3': (297, 420),
+    'Letter': (216, 279),
+}
+
+# Line styles: key -> Or-opt pruning factor (classic needs a looser limit to stay as short as before)
+LINE_STYLES = {'flowing': 1.0, 'classic': 1.5}
+LINE_STYLE_LABELS = {'Flowing (shorter line)': 'flowing', 'Classic (as before)': 'classic'}
+COARSE_SHARE = 0.7          # share of stippling iterations done at half size
+COARSE_MIN_SIDE = 200       # no coarse phase below this half-size side (quick preview etc.)
+
+ENDPOINTS = {  # label -> key
+    'Anywhere (shortest line)': 'auto',
+    'Bottom of the drawing': 'bottom',
+    'Top of the drawing': 'top',
+    'Left side': 'left',
+    'Right side': 'right',
+    'Closest to home': 'home',
+}
+
+DEFAULTS: dict[str, Any] = {
+    'image': '',
+    # drawing
+    'stipples': 30000,
+    'generations': 50,
+    'gamma': 2.5,
+    'white_cutoff': 0.02,
+    'detail': True,
+    'max_dark': 1.0,          # 1 = no limit; lower keeps texture in black areas
+    'pen_mm': 0.1,
+    'start_at': 'auto',
+    'line_style': 'flowing',
+    'end_at': 'auto',
+    # paper
+    'paper': 'A4',
+    'orientation': 'portrait',
+    'custom_w': 210.0,
+    'custom_h': 297.0,
+    'margin': 0.0,
+    # placement (G-code coordinates, home = 0,0)
+    'paper_center_x': 0.0,
+    'paper_top_y': -37.0,
+    # machine
+    'm28': 645.0,
+    'm29': 160.0,
+    'area_x_margin': 60.0,    # firmware: X allowed from 60 to $28-60 (machine coords)
+    'area_y_min': 80.0,       # firmware Y_MIN (machine coords)
+    'tension_y': 150.0,       # above this machine Y the belts get very steep
+    'board_y_max': 0.0,       # optional lowest reachable machine Y, 0 = no check
+    'feed': 1200.0,
+    'accel': 150.0,
+    'jdev': 0.010,
+    'pause_before': True,
+    'home_at_end': False,
+    # output
+    'name': '',
+    'out_dir': '',
+    'gcode_dir': '',
+}
+
+PREP_DEFAULTS: dict[str, Any] = {
+    'rotate': 0,          # 0, 90, 180, 270 (counter-clockwise)
+    'flip': False,
+    'crop': None,         # (x0, y0, x1, y1) as fractions of the turned image
+    'box': None,          # subject box for background removal, fractions
+    'strokes': [],        # [('keep'|'remove', radius_fraction, [(x, y), ...]), ...]
+    'cutout': False,      # use the background mask
+    'soft': 0,            # soft edge 0-100
+    'brightness': 0,      # -50..50
+    'contrast': 0,        # -50..50
+}
+
+REF_STIPPLES, REF_AREA, REF_PEN = 30000, 210.0 * 211.0, 0.1   # the cat on A4 with a 0.1 mm pen
+
+# quick=True in compute(): the live preview in the window
+QUICK_RES = 700                          # working width in px
+QUICK_MIN_DOTS, QUICK_MAX_DOTS = 2000, 6000
+QUICK_GENERATIONS = 12
+
+
+class Cancelled(Exception):
+    pass
+
+
+def _noop(*_a, **_k):
+    pass
+
+
+def rembg_available():
+    try:
+        import rembg  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+# =========================================================================== image prep
+def shrink(im, max_side):
+    """im scaled down (never up) so its longer side is at most max_side px (LANCZOS)."""
+    k = min(1.0, max_side / max(im.size))
+    return im.resize((max(1, round(im.width * k)), max(1, round(im.height * k))), Image.Resampling.LANCZOS)
+
+
+def mask_image(mask, size):
+    """0..1 float mask -> greyscale PIL image of the given size (bilinear)."""
+    return Image.fromarray((mask * 255).astype(np.uint8)).resize(size, Image.Resampling.BILINEAR)
+
+
+def load_photo(path, max_side=3000):
+    """Open a photo the right way up (phone EXIF rotation) as RGB, at most max_side px.
+    Transparent areas (e.g. a PNG cut-out) become white."""
+    im = ImageOps.exif_transpose(Image.open(path))
+    if im.mode in ('RGBA', 'LA', 'PA') or (im.mode == 'P' and 'transparency' in im.info):
+        im = im.convert('RGBA')
+        im = Image.alpha_composite(Image.new('RGBA', im.size, (255, 255, 255, 255)), im)
+    im = im.convert('RGB')
+    if max(im.size) > max_side:
+        k = max_side / max(im.size)
+        im = im.resize((round(im.width * k), round(im.height * k)), Image.Resampling.LANCZOS)
+    return im
+
+
+def orient(im, rotate=0, flip=False):
+    if rotate % 360:
+        im = im.rotate(rotate % 360, expand=True)
+    if flip:
+        im = ImageOps.mirror(im)
+    return im
+
+
+def next_rotation(rotate, flip, angle):
+    """New rotation after turning the *visible* picture by angle (CCW). orient() rotates
+    before it mirrors, so with the mirror on the turn direction is reversed."""
+    return (rotate + (-angle if flip else angle)) % 360
+
+
+def _clamp01(v):
+    return min(max(v, 0), 1)
+
+
+def _box_px(box, w, h):
+    """Box in fractions (any corner order, may reach outside 0..1) -> pixel box, at least 1 px."""
+    x0, y0, x1, y1 = box
+    x0, x1 = sorted((_clamp01(x0), _clamp01(x1)))
+    y0, y1 = sorted((_clamp01(y0), _clamp01(y1)))
+    left, top = int(x0 * w), int(y0 * h)
+    return left, top, max(int(x1 * w), left + 1), max(int(y1 * h), top + 1)
+
+
+def _tidy_mask(fg):
+    """uint8 0/255 mask: drop specks under 0.3 % of the picture and fill holes under
+    0.2 % that do not touch the border."""
+    h, w = fg.shape
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(fg)
+    keep = np.zeros(n, bool)
+    keep[1:] = stats[1:, cv2.CC_STAT_AREA] >= 0.003 * w * h
+    fg = np.where(keep[labels], 255, 0).astype(np.uint8)
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(255 - fg)
+    for i in range(1, n):
+        x, y, bw, bh, area = stats[i]
+        touches_border = x == 0 or y == 0 or x + bw >= w or y + bh >= h
+        if not touches_border and area < 0.002 * w * h:
+            fg[labels == i] = 255
+    return fg
+
+
+def compute_mask(im, box, strokes, max_side=600, iters=5):
+    """GrabCut cut-out. im: oriented RGB image. Returns a 0..1 float mask (small size)."""
+    if cv2 is None:
+        raise RuntimeError('Background removal needs opencv-python (pip install opencv-python).')
+    a = cv2.cvtColor(np.asarray(shrink(im, max_side)), cv2.COLOR_RGB2BGR)
+    h, w = a.shape[:2]
+    m = np.full((h, w), cv2.GC_BGD, np.uint8)
+    if box is None:
+        box = (0.03, 0.03, 0.97, 0.97)     # no subject box: all but a thin border
+    x0, y0, x1, y1 = _box_px(box, w, h)
+    m[y0:y1, x0:x1] = cv2.GC_PR_FGD
+    for kind, rad, pts in strokes:
+        val = cv2.GC_FGD if kind == 'keep' else cv2.GC_BGD
+        r = max(1, int(rad * max(w, h)))
+        pp = [(int(x * w), int(y * h)) for x, y in pts]
+        for p in pp:
+            cv2.circle(m, p, r, int(val), -1)
+        for p, q in zip(pp, pp[1:]):
+            cv2.line(m, p, q, int(val), 2 * r)
+    if not ((m == cv2.GC_PR_FGD) | (m == cv2.GC_FGD)).any():
+        raise ValueError('The subject box is empty.')
+    bgd, fgd = np.zeros((1, 65)), np.zeros((1, 65))   # GrabCut's colour models
+    cv2.grabCut(a, m, None, bgd, fgd, iters, cv2.GC_INIT_WITH_MASK)  # type: ignore[arg-type]
+    fg = np.where((m == cv2.GC_FGD) | (m == cv2.GC_PR_FGD), 255, 0).astype(np.uint8)
+    return _tidy_mask(fg).astype(np.float32) / 255
+
+
+def compute_mask_ai(im):
+    """Automatic cut-out with rembg (optional install). Returns a 0..1 float mask."""
+    from rembg import remove
+    k = min(1.0, 1500 / max(im.size))
+    small = im.resize((round(im.width * k), round(im.height * k)), Image.Resampling.LANCZOS)
+    out = remove(small)
+    return np.asarray(out.split()[-1], np.float32) / 255
+
+
+def prepare(im, prep, mask=None):
+    """Oriented RGB image -> cropped grey image on white, ready for stippling."""
+    p = {**PREP_DEFAULTS, **(prep or {})}
+    W, H = im.size
+    g = np.asarray(im.convert('L'), np.float32) / 255
+    c = p['contrast'] / 50.0
+    b = p['brightness'] / 100.0
+    g = np.clip((g - 0.5) * (1 + c) + 0.5 + b, 0, 1)
+    crop = _box_px(p['crop'], W, H) if p['crop'] else (0, 0, W, H)
+    if p['cutout'] and mask is not None:
+        m = np.asarray(mask_image(mask, (W, H)), np.float32) / 255
+        if p['soft'] > 0:
+            # soft 100 = blur sigma of 2.5 % of the longer side of the crop
+            side = max(crop[2] - crop[0], crop[3] - crop[1])
+            sigma = p['soft'] / 100 * 0.025 * side
+            if cv2 is not None:
+                m = cv2.GaussianBlur(m, (0, 0), sigma)
+            else:
+                from scipy.ndimage import gaussian_filter
+                m = gaussian_filter(m, sigma)
+        elif cv2 is not None:   # no soft edge: just smooth the jaggies
+            m = cv2.GaussianBlur(m, (0, 0), max(0.6, 0.0015 * max(W, H)))
+        g = g * m + (1 - m)    # masked-out areas become white
+    out = Image.fromarray((g * 255 + 0.5).astype(np.uint8), 'L')
+    return out.crop(crop)
+
+
+# =========================================================================== density
+def density(gray, res, s, log=_noop):
+    """Grey PIL image -> dot density 0..1 (darker = more dots)."""
+    h = max(1, round(res * gray.height / gray.width))
+    g = np.asarray(gray.resize((res, h), Image.Resampling.LANCZOS), np.uint8)
+    if s['detail']:
+        if cv2 is None:
+            log('opencv-python is not installed, so the detail boost is skipped')
+        else:
+            # local contrast boost so features like eyes stand out from fur of
+            # similar brightness; the white background stays white
+            cl = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8)).apply(g)
+            g = np.where(g >= 250, 255, cl).astype(np.uint8)
+    light = g.astype(np.float32) / 255
+    cut = float(s['white_cutoff'])
+    dark = np.clip(((1 - light) - cut) / (1 - cut), 0, 1)
+    dark = np.minimum(dark, float(s['max_dark']))
+    # darkness on paper grows with the square root of the dot density,
+    # so the tone curve (gamma) needs to be well above 1 for real contrast
+    return dark ** float(s['gamma'])
+
+
+def density_view(gray, s, size=700):
+    """What the dots see, as a picture (black = most dots)."""
+    d = density(gray, size, s)
+    d = d / max(d.max(), 1e-6)
+    return Image.fromarray((255 - d * 255).astype(np.uint8), 'L')
+
+
+# =========================================================================== stippling
+def _lloyd(dens, pts, iters, progress, cancel, cost_done, cost_total, gen0, gens):
+    """Lloyd iterations of weighted Voronoi stippling on one density grid."""
+    n = len(pts)
+    ys, xs = np.nonzero(dens > 0)
+    w = dens[ys, xs].astype(np.float64)
+    pix = np.c_[xs + 0.5, ys + 0.5]
+    wx, wy = w * pix[:, 0], w * pix[:, 1]
+    for it in range(iters):
+        if cancel is not None and cancel.is_set():
+            raise Cancelled()
+        _, lab = cKDTree(pts).query(pix, workers=-1)
+        sw = np.bincount(lab, w, n)
+        ok = sw > 0
+        new = pts.copy()
+        new[ok, 0] = np.bincount(lab, wx, n)[ok] / sw[ok]
+        new[ok, 1] = np.bincount(lab, wy, n)[ok] / sw[ok]
+        pts = new
+        progress((cost_done + (it + 1) * len(pix)) / cost_total,
+                 f'generation {gen0 + it + 1} of {gens}')
+    return pts
+
+
+def stipple(dens, n, iters, progress=_noop, cancel=None, seed=1, coarse_share=COARSE_SHARE):
+    """Weighted Voronoi stippling (Secord 2002) by Lloyd relaxation on the pixel grid.
+    Coarse-to-fine: the first coarse_share of the iterations run on a half-size density
+    (4x fewer pixels, about 2.5x faster overall); the rest refine at full size. Tested on the
+    cat at 50,000 dots: same density fidelity and evenness as all iterations at full size."""
+    H, W = dens.shape
+    rng = np.random.default_rng(seed)
+    p = dens.ravel() / dens.sum()
+    idx = rng.choice(dens.size, n, replace=False, p=p)
+    pts = np.c_[idx % W, idx // W].astype(np.float64) + rng.random((n, 2))
+    n_coarse = int(round(iters * coarse_share)) if min(H, W) >= 2 * COARSE_MIN_SIDE else 0
+    full_px = int((dens > 0).sum())
+    if n_coarse:
+        h2, w2 = H // 2, W // 2
+        small = np.asarray(Image.fromarray(dens.astype(np.float32)).resize(
+            (w2, h2), Image.Resampling.BOX), np.float64)
+        scale = np.array([w2 / W, h2 / H])
+        small_px = int((small > 0).sum())
+        total = n_coarse * small_px + (iters - n_coarse) * full_px
+        pts = _lloyd(small, pts * scale, n_coarse, progress, cancel, 0, total, 0, iters) / scale
+        done = n_coarse * small_px
+    else:
+        total, done = iters * full_px, 0
+    return _lloyd(dens, pts, iters - n_coarse, progress, cancel, done, total, n_coarse, iters)
+
+
+# =========================================================================== TSP
+def hilbert_order(pts):
+    """Indices of pts in Hilbert-curve order (the starting tour for tsp_path)."""
+    q = (pts - pts.min(0)) / max(np.ptp(pts, 0).max(), 1e-9) * 65535
+    x, y = q[:, 0].astype(np.int64), q[:, 1].astype(np.int64)
+    d = np.zeros(len(x), np.int64)
+    s = 1 << 15
+    while s > 0:
+        rx = (x & s) > 0
+        ry = (y & s) > 0
+        d += s * s * ((3 * rx) ^ ry)
+        m = ~ry
+        f = m & rx
+        x[f] = s - 1 - x[f]
+        y[f] = s - 1 - y[f]
+        x[m], y[m] = y[m].copy(), x[m].copy()
+        s >>= 1
+    return np.argsort(d)
+
+
+def tsp_path(pts, progress=_noop, cancel=None, start=None, end=None, k=8, style='flowing'):
+    """Open path through all points. start/end: point indices to keep as the first/last
+    point (or None). style 'flowing': greedy-edge start route (shortest line, smooth parallel
+    runs); 'classic': Hilbert-curve start route (the look of earlier versions).
+    Then 2-opt (both directions) and Or-opt (moving runs of 1-3 points) on each point's k
+    nearest neighbours, with the usual neighbour-list pruning: neighbours are sorted by
+    distance, so once one is farther away than the edge it would replace the scan stops."""
+    n = len(pts)
+    if n < 3:
+        order = list(range(n))
+        if start is not None:
+            order.remove(start)
+            order.insert(0, start)
+        if end is not None and end != start:
+            order.remove(end)
+            order.append(end)
+        return np.array(order)
+    kk = min(k, n - 1)
+    dist, nb = cKDTree(pts).query(pts, kk + 1)
+    # drop each point from its own list (with duplicate points it is not always column 0)
+    keep = np.argsort(nb == np.arange(n)[:, None], axis=1, kind='stable')[:, :kk]
+    nbr = np.take_along_axis(nb, keep, 1).tolist()
+    ndist = np.take_along_axis(dist, keep, 1).tolist()
+    X = pts[:, 0].tolist()
+    Y = pts[:, 1].tolist()
+    if style not in LINE_STYLES:
+        raise ValueError(f'unknown line style {style!r}')
+    or_factor = LINE_STYLES[style]
+    tl = (greedy_order(pts, k) if style == 'flowing' else hilbert_order(pts)).tolist()
+    if start is not None:
+        tl.remove(start)
+        tl.insert(0, start)
+    if end is not None and end != start:
+        tl.remove(end)
+        tl.append(end)
+    else:
+        end = None
+    fs, fe = start is not None, end is not None
+    pl = [0] * n
+    for o, c in enumerate(tl):
+        pl[c] = o
+    hyp = math.hypot
+    last_pos = n - 1
+
+    def rev(i, j):
+        seg = tl[i:j + 1][::-1]
+        tl[i:j + 1] = seg
+        for o, c in enumerate(seg, i):
+            pl[c] = o
+
+    queue = list(tl)
+    inq = [True] * n
+    moves = checked = qi = 0
+    last = 0.0
+    while qi < len(queue):
+        a = queue[qi]
+        qi += 1
+        checked += 1
+        inq[a] = False
+        if checked & 1023 == 0:
+            now = time.time()
+            if now - last > 0.3:
+                last = now
+                if cancel is not None and cancel.is_set():
+                    raise Cancelled()
+                todo = len(queue) - qi
+                progress(min(0.99, checked / (checked + todo + n * 0.2)), f'{moves} improvements')
+        xa, ya = X[a], Y[a]
+        nba, nda = nbr[a], ndist[a]
+        while True:
+            i = pl[a]
+            touched = None
+            # ---- 2-opt, successor side: drop (a,na) and (c,nc), add (a,c) and (na,nc)
+            if i < last_pos:
+                na = tl[i + 1]
+                d_ana = hyp(xa - X[na], ya - Y[na])
+                for t in range(kk):
+                    dac = nda[t]
+                    if dac >= d_ana:
+                        break
+                    c = nba[t]
+                    j = pl[c]
+                    if j == i + 1:
+                        continue
+                    if j < last_pos:
+                        nc = tl[j + 1]
+                        g = d_ana + hyp(X[c] - X[nc], Y[c] - Y[nc]) - dac - hyp(X[na] - X[nc], Y[na] - Y[nc])
+                    else:
+                        if fe:
+                            continue
+                        nc = -1
+                        g = d_ana - dac
+                    if g > 1e-9:
+                        if j > i:
+                            rev(i + 1, j)
+                        else:
+                            rev(j + 1, i)
+                        touched = (a, na, c) if nc < 0 else (a, na, c, nc)
+                        break
+            # ---- 2-opt, predecessor side: drop (pa,a) and (pc,c), add (a,c) and (pa,pc)
+            if touched is None and i > 0:
+                pa = tl[i - 1]
+                d_apa = hyp(xa - X[pa], ya - Y[pa])
+                for t in range(kk):
+                    dac = nda[t]
+                    if dac >= d_apa:
+                        break
+                    c = nba[t]
+                    j = pl[c]
+                    if j == i - 1:
+                        continue
+                    if j > 0:
+                        pc = tl[j - 1]
+                        g = d_apa + hyp(X[c] - X[pc], Y[c] - Y[pc]) - dac - hyp(X[pa] - X[pc], Y[pa] - Y[pc])
+                    else:
+                        if fs:
+                            continue
+                        pc = -1
+                        g = d_apa - dac
+                    if g > 1e-9:
+                        if j < i:
+                            rev(j, i - 1)
+                        else:
+                            rev(i, j - 1)
+                        touched = (a, pa, c) if pc < 0 else (a, pa, c, pc)
+                        break
+            # ---- Or-opt: move the run of 1..3 points starting at a next to a neighbour
+            if touched is None:
+                for sl in (1, 2, 3):
+                    if i + sl > n or (fs and i == 0) or (fe and i + sl - 1 == last_pos):
+                        break
+                    s1, s2 = tl[i], tl[i + sl - 1]
+                    prv = tl[i - 1] if i > 0 else -1
+                    nxt = tl[i + sl] if i + sl < n else -1
+                    rem = 0.0
+                    if prv >= 0:
+                        rem += hyp(X[prv] - X[s1], Y[prv] - Y[s1])
+                    if nxt >= 0:
+                        rem += hyp(X[s2] - X[nxt], Y[s2] - Y[nxt])
+                    if prv >= 0 and nxt >= 0:
+                        rem -= hyp(X[prv] - X[nxt], Y[prv] - Y[nxt])
+                    best = None
+                    for t in range(kk):
+                        if nda[t] >= or_factor * rem:
+                            break
+                        c = nba[t]
+                        j = pl[c]
+                        if i <= j < i + sl:
+                            continue
+                        jn = j + 1
+                        if i <= jn < i + sl:
+                            jn = i + sl
+                        e = tl[jn] if jn < n else -1
+                        xc, yc = X[c], Y[c]
+                        if e >= 0:
+                            ce = hyp(xc - X[e], yc - Y[e])
+                            fa = hyp(xc - X[s1], yc - Y[s1]) + hyp(X[s2] - X[e], Y[s2] - Y[e]) - ce
+                            fb = hyp(xc - X[s2], yc - Y[s2]) + hyp(X[s1] - X[e], Y[s1] - Y[e]) - ce
+                        else:
+                            if fe:
+                                continue
+                            fa, fb = hyp(xc - X[s1], yc - Y[s1]), hyp(xc - X[s2], yc - Y[s2])
+                        add, flip = (fa, False) if fa <= fb else (fb, True)
+                        if rem - add > 1e-9 and (best is None or rem - add > best[0]):
+                            best = (rem - add, c, flip)
+                    if best:
+                        _, c, flip = best
+                        seg = tl[i:i + sl]
+                        del tl[i:i + sl]
+                        jc = pl[c] - sl if pl[c] >= i + sl else pl[c]
+                        e_old = tl[jc + 1] if jc + 1 < len(tl) else -1
+                        tl[jc + 1:jc + 1] = seg[::-1] if flip else seg
+                        lo2, hi2 = min(i, jc), max(i + sl, jc + sl + 1)
+                        for o in range(lo2, min(hi2 + 1, n)):
+                            pl[tl[o]] = o
+                        touched = tuple(x for x in (prv, nxt, c, e_old, s1, s2) if x >= 0)
+                        break
+            if touched is None:
+                break
+            moves += 1
+            for x in touched:
+                if not inq[x]:
+                    inq[x] = True
+                    queue.append(x)
+        if qi > 200000 and qi > len(queue) // 2:
+            queue = queue[qi:]
+            qi = 0
+    progress(1.0, f'{moves} improvements')
+    return np.array(tl)
+
+
+def greedy_order(pts, k=8):
+    """Greedy-edge start route: candidate edges between near neighbours, shortest first; an
+    edge is kept if both ends still have a free side and it does not close a loop. Repeated
+    on the remaining free ends until everything is one path. Returns a path order."""
+    n = len(pts)
+    if n < 3:
+        return np.arange(n)
+    deg = [0] * n
+    parent = list(range(n))
+    adj = [[-1, -1] for _ in range(n)]
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def add_edges(ids, kq):
+        sub = pts[ids]
+        kk = min(kq, len(ids) - 1)
+        dist, nb = cKDTree(sub).query(sub, kk + 1)
+        a = np.repeat(ids, kk)
+        b = ids[nb[:, 1:].ravel()]
+        dd = dist[:, 1:].ravel()
+        keep = a < b
+        o = np.argsort(dd[keep], kind='stable')
+        added = 0
+        for x, y in zip(a[keep][o].tolist(), b[keep][o].tolist()):
+            if deg[x] < 2 and deg[y] < 2:
+                rx, ry = find(x), find(y)
+                if rx != ry:
+                    parent[rx] = ry
+                    adj[x][deg[x]] = y
+                    adj[y][deg[y]] = x
+                    deg[x] += 1
+                    deg[y] += 1
+                    added += 1
+        return added
+
+    edges = add_edges(np.arange(n), k)
+    kq = k
+    while edges < n - 1:
+        free = np.array([i for i in range(n) if deg[i] < 2])
+        got = add_edges(free, kq)
+        edges += got
+        if got == 0:
+            kq *= 2                       # nothing joinable among the nearest free ends
+    # walk the single path from one end
+    s0 = next(i for i in range(n) if deg[i] < 2)
+    order = [s0]
+    prev, cur = -1, s0
+    for _ in range(n - 1):
+        a0, a1 = adj[cur]
+        nxt = a0 if a0 != prev else a1
+        order.append(nxt)
+        prev, cur = cur, nxt
+    return np.array(order)
+
+
+# =========================================================================== plot time
+def plot_minutes(P, feed, accel, jdev):
+    """Rough GRBL-style planner simulation (junction deviation + trapezoids)."""
+    dv = np.diff(P, axis=0)
+    L = np.linalg.norm(dv, axis=1)
+    m = L > 1e-6
+    dv, L = dv[m], L[m]
+    if len(L) == 0:
+        return 0.0
+    u = dv / L[:, None]
+    v = feed / 60.0
+    n = len(L)
+    vj2 = np.zeros(n + 1)
+    cos = -(u[:-1] * u[1:]).sum(1)
+    s2 = np.sqrt(np.clip(0.5 * (1 - cos), 0, 1))
+    # GRBL 0.9j: sharp reversals (cos >= 0.95) stop completely, straight-ish (cos <= -0.95)
+    # keep full speed, everything between uses the junction-deviation formula
+    formula = accel * jdev * s2 / np.maximum(1 - s2, 1e-9)
+    vj = np.where(cos >= 0.95, 0.0, np.where(cos > -0.95, formula, v * v))
+    vj2[1:n] = np.minimum(vj, v * v)
+    for i in range(n - 1, -1, -1):
+        vj2[i] = min(vj2[i], vj2[i + 1] + 2 * accel * L[i])
+    for i in range(n):
+        vj2[i + 1] = min(vj2[i + 1], vj2[i] + 2 * accel * L[i])
+    v0, v1 = np.sqrt(vj2[:-1]), np.sqrt(vj2[1:])
+    vp2 = np.minimum(v * v, (2 * accel * L + v0 ** 2 + v1 ** 2) / 2)
+    vp = np.sqrt(vp2)
+    cruise = np.maximum(L - (vp2 - v0 ** 2) / (2 * accel) - (vp2 - v1 ** 2) / (2 * accel), 0)
+    return ((vp - v0) / accel + (vp - v1) / accel + cruise / v).sum() / 60
+
+
+# =========================================================================== paper & board
+def paper_size(s):
+    if s['paper'] == 'Custom':
+        w, h = float(s['custom_w']), float(s['custom_h'])
+    else:
+        w, h = PAPERS[s['paper']]
+    if s['orientation'] == 'landscape':
+        return max(w, h), min(w, h)
+    return min(w, h), max(w, h)
+
+
+def fit_params(img_w, img_h, s):
+    """Scale and offset that fit an image of img_w x img_h px on the paper (centred)."""
+    pw, ph = paper_size(s)
+    m = float(s['margin'])
+    aw, ah = pw - 2 * m, ph - 2 * m
+    if aw <= 0 or ah <= 0:
+        raise ValueError('The margin is too big for this paper.')
+    sc = min(aw / img_w, ah / img_h)
+    return sc, (pw - img_w * sc) / 2, (ph - img_h * sc) / 2
+
+
+def paper_to_work(P, s):
+    """Paper mm (origin top-left, Y down) -> G-code coordinates (same as vpype translate)."""
+    pw, _ = paper_size(s)
+    return P + [float(s['paper_center_x']) - pw / 2, float(s['paper_top_y'])]
+
+
+def work_to_machine(P, s):
+    return P + [float(s['m28']) / 2, float(s['m29'])]
+
+
+def suggest_stipples(s, aspect):
+    """Dots for about the same look as the 30k cat on A4 with a 0.1 mm pen.
+    aspect = image width / height."""
+    pw, ph = paper_size(s)
+    m = float(s['margin'])
+    aw, ah = max(pw - 2 * m, 1), max(ph - 2 * m, 1)
+    w = min(aw, ah * aspect)
+    area = w * (w / aspect)
+    n = REF_STIPPLES * area / REF_AREA * (REF_PEN / max(float(s['pen_mm']), 0.01)) ** 2
+    return int(min(150000, max(3000, round(n / 1000) * 1000)))
+
+
+def check_area(P_work, s):
+    """Compare every point with the firmware's drawing area. Returns (errors, warnings)."""
+    M = work_to_machine(P_work, s)
+    x_lo = float(s['area_x_margin'])
+    x_hi = float(s['m28']) - x_lo
+    y_min = float(s['area_y_min'])
+    y_board = float(s['board_y_max'])
+    y_tension = float(s['tension_y'])
+    errors, warns = [], []
+    nx = int(((M[:, 0] < x_lo) | (M[:, 0] > x_hi)).sum())
+    ny = int((M[:, 1] < y_min).sum())
+    if nx:
+        errors.append(f'{nx} points are outside the firmware X area ({x_lo:.0f}-{x_hi:.0f} mm machine X). '
+                      'The firmware skips them silently.')
+    if ny:
+        errors.append(f'{ny} points are above the firmware limit (machine Y < {y_min:.0f} mm). '
+                      'The firmware skips them silently.')
+    if y_board > 0:
+        nb = int((M[:, 1] > y_board).sum())
+        if nb:
+            errors.append(f'{nb} points are below the bottom of the board '
+                          f'(machine Y > {y_board:.0f} mm).')
+    nt = int((M[:, 1] < y_tension).sum())
+    if nt and not ny:
+        warns.append(f'{nt} points are in the steep-belt zone near the top (machine Y < '
+                     f'{y_tension:.0f} mm). Motors may skip steps there.')
+    return errors, warns
+
+
+def _endpoint(pts, where, W, H, s):
+    """Index of the dot to fix as the start or end of the line (an ENDPOINTS key),
+    or None for 'auto'. pts are in pixels of a W x H image."""
+    if where in (None, 'auto'):
+        return None
+    lo, hi = pts.min(0), pts.max(0)
+    mid = (lo + hi) / 2
+    if where == 'home':
+        sc, ox, oy = fit_params(W, H, s)
+        pw, _ = paper_size(s)
+        home_paper = np.array([pw / 2 - float(s['paper_center_x']), -float(s['paper_top_y'])])
+        target = (home_paper - [ox, oy]) / sc
+    else:
+        target = {'bottom': [mid[0], hi[1]], 'top': [mid[0], lo[1]],
+                  'left': [lo[0], mid[1]], 'right': [hi[0], mid[1]]}[where]
+    return int(np.argmin(np.linalg.norm(pts - target, axis=1)))
+
+
+# =========================================================================== compute / export
+def compute(gray, s, progress=_noop, cancel=None, quick=False, log=_noop):
+    """Stipple + TSP. gray: prepared PIL 'L' image.
+    Returns {'path_px': ordered dots in pixels, 'W', 'H': working size, 'stipples': dots used,
+    'compute_settings': the settings that shaped the line}."""
+    s = {**DEFAULTS, **s}
+    n = int(s['stipples'])
+    if quick:   # a fifth of the dots, within limits
+        res, n, gens = QUICK_RES, max(QUICK_MIN_DOTS, min(QUICK_MAX_DOTS, n // 5)), QUICK_GENERATIONS
+    else:       # working width grows with the dots, 2000..2800 px
+        res, gens = int(min(2800, max(2000, math.sqrt(n * 130)))), int(s['generations'])
+
+    def stage(a, b, label):
+        return lambda f, t: progress(a + (b - a) * f, f'{label}: {t}')
+
+    progress(0.0, 'Step 1 of 3 - reading the image')
+    dens = density(gray, res, s, log)
+    H, W = dens.shape
+    if (dens > 0).sum() < n * 4:
+        raise ValueError('The image has too little dark area for that many dots. '
+                         'Lower the stipples or the white cutoff.')
+    pts = stipple(dens, n, gens, stage(0.03, 0.88, 'Step 2 of 3 - placing dots'), cancel)
+    st = _endpoint(pts, s['start_at'], W, H, s)
+    en = _endpoint(pts, s['end_at'], W, H, s)
+    order = tsp_path(pts, stage(0.88, 0.97, 'Step 3 of 3 - finding the line'), cancel, st, en,
+                     style=s['line_style'])
+    return {'path_px': pts[order], 'W': W, 'H': H, 'stipples': n,
+            'compute_settings': {k: s[k] for k in ('stipples', 'generations', 'gamma', 'white_cutoff',
+                                                   'detail', 'max_dark', 'start_at', 'end_at',
+                                                   'line_style')}}
+
+
+def render(P_paper, pw, ph, pen_mm=0.1, px_per_mm=10, tone_from=None):
+    """Draw the line as the pen would. tone_from=(full dots, quick dots) thickens the
+    line of a quick preview so its overall tone matches the full drawing."""
+    w = pen_mm * px_per_mm
+    if tone_from:
+        w *= math.sqrt(tone_from[0] / max(tone_from[1], 1))
+    img = Image.new('L', (int(round(pw * px_per_mm)), int(round(ph * px_per_mm))), 255)
+    ImageDraw.Draw(img).line([tuple(p) for p in P_paper * px_per_mm], fill=0,
+                             width=max(1, int(round(w))))
+    return img
+
+
+def gcode_lines(P_work, s):
+    """Same format as the vpype no_lift / no_lift_pause profiles, without comments
+    (keeps GRBL 0.9j happy)."""
+    R = np.round(P_work, 2)
+    keep = np.r_[True, np.any(np.diff(R, axis=0) != 0, axis=1)]
+    R = R[keep]
+    out = ['G21', 'G90', f'G1 F{float(s["feed"]):.0f}']
+    x0, y0 = R[0]
+    if s['pause_before']:
+        out += [f'G0 X{x0:.2f} Y{y0:.2f}', 'M0']
+    out += [f'G1 X{x:.2f} Y{y:.2f}' for x, y in R]
+    if s['home_at_end']:
+        out += ['M0', 'G0 X0.00 Y0.00']
+    out.append('M2')
+    return out
+
+
+def write_svg(path, P, pw, ph, pen_mm):
+    with open(path, 'w') as f:
+        f.write(f'<svg xmlns="http://www.w3.org/2000/svg" width="{pw:.3f}mm" height="{ph:.3f}mm" '
+                f'viewBox="0 0 {pw:.3f} {ph:.3f}">\n'
+                f'<polyline fill="none" stroke="black" stroke-width="{pen_mm}" points="')
+        f.write(' '.join(f'{x:.3f},{y:.3f}' for x, y in P))
+        f.write('"/>\n</svg>\n')
+
+
+def place(comp, s):
+    """Fit a computed path on the paper and board. Fast - use it to re-place without recomputing."""
+    s = {**DEFAULTS, **s}
+    pw, ph = paper_size(s)
+    sc, ox, oy = fit_params(comp['W'], comp['H'], s)
+    P_paper = comp['path_px'] * sc + [ox, oy]
+    P_work = paper_to_work(P_paper, s)
+    errors, warns = check_area(P_work, s)
+    seg = np.linalg.norm(np.diff(P_paper, axis=0), axis=1)
+    size = P_paper.max(0) - P_paper.min(0)
+    info = {
+        'drawing_size_mm': f'{size[0]:.0f} x {size[1]:.0f}',
+        'paper_mm': f'{pw:.0f} x {ph:.0f} ({s["paper"]} {s["orientation"]})',
+        'stipples': comp['stipples'],
+        'line_length_m': round(float(seg.sum()) / 1000, 1),
+        'longest_jump_mm': round(float(seg.max()), 1) if len(seg) else 0,
+        'estimated_plot_min': round(plot_minutes(P_paper, float(s['feed']), float(s['accel']),
+                                                 float(s['jdev']))),
+        'gcode_x_range': f'{P_work[:, 0].min():.1f} .. {P_work[:, 0].max():.1f}',
+        'gcode_y_range': f'{P_work[:, 1].min():.1f} .. {P_work[:, 1].max():.1f}',
+        'start_point': f'X{P_work[0, 0]:.1f} Y{P_work[0, 1]:.1f}',
+        'end_point': f'X{P_work[-1, 0]:.1f} Y{P_work[-1, 1]:.1f}',
+        'area_errors': errors,
+        'area_warnings': warns,
+    }
+    return {'P_paper': P_paper, 'P_work': P_work, 'paper': (pw, ph), 'info': info}
+
+
+def output_dirs(s):
+    """(other files folder, G-code folder). Raises ValueError if one does not exist."""
+    s = {**DEFAULTS, **s}
+    src_dir = os.path.dirname(os.path.abspath(s['image'])) if s['image'] else os.getcwd()
+    out_dir = s['out_dir'].strip() or src_dir
+    gc_dir = s['gcode_dir'].strip() or out_dir
+    for folder in (out_dir, gc_dir):
+        if not os.path.isdir(folder):
+            raise ValueError(f'Folder not found: {folder}')
+    return out_dir, gc_dir
+
+
+def parse_number(raw, kind=float):
+    """Number typed by a person: '0,1' and '0.1' both work; for whole numbers '30 000',
+    '30,000' and '30.000' all mean 30000. Raises ValueError for empty or non-finite input."""
+    t = str(raw).strip().replace('\u00a0', '').replace(' ', '')
+    if not t:
+        raise ValueError('a number field is empty')
+    if kind is int and re.fullmatch(r'\d{1,3}([.,]\d{3})+', t):
+        t = t.replace(',', '').replace('.', '')
+    try:
+        v = float(t.replace(',', '.'))
+    except ValueError:
+        raise ValueError(f'"{raw}" is not a number') from None
+    if not math.isfinite(v):
+        raise ValueError(f'"{raw}" is not a usable number')
+    return int(round(v)) if kind is int else v
+
+
+def check_settings(s):
+    """Plain-language problems with the settings (empty list = fine)."""
+    s = {**DEFAULTS, **s}
+    problems = []
+    if not 1000 <= s['stipples'] <= 200000:
+        problems.append('Stipples must be between 1,000 and 200,000.')
+    if not 1 <= s['generations'] <= 500:
+        problems.append('Generations must be between 1 and 500.')
+    if not 0 < s['pen_mm'] <= 5:
+        problems.append('Pen width must be between 0 and 5 mm.')
+    if not 0 < s['gamma'] <= 10:
+        problems.append('Contrast (gamma) must be between 0 and 10.')
+    if not 0 <= s['white_cutoff'] < 1:
+        problems.append('White cutoff must be from 0 to just below 1.')
+    if not 0 < s['max_dark'] <= 1:
+        problems.append('Darkness limit must be above 0 and at most 1.')
+    if s['feed'] <= 0 or s['accel'] <= 0 or s['jdev'] <= 0:
+        problems.append('Feed, acceleration and junction deviation must be above 0.')
+    if s['m28'] <= 2 * s['area_x_margin'] or s['m29'] <= 0:
+        problems.append('$28 must be more than 120 and $29 more than 0.')
+    if s['line_style'] not in LINE_STYLES:
+        problems.append('Line style must be flowing or classic.')
+    if s['margin'] < 0:
+        problems.append('The margin cannot be negative.')
+    if s['paper'] == 'Custom' and (s['custom_w'] <= 0 or s['custom_h'] <= 0):
+        problems.append('Custom paper width and height must be above 0.')
+    return problems
+
+
+def default_name(s, comp_stipples):
+    base = os.path.splitext(os.path.basename(s['image'] or 'drawing'))[0]
+    return f'{base}_tsp{round(comp_stipples / 1000)}k_{s["paper"]}'
+
+
+def export(comp, s, prep=None, prepared=None):
+    """Write gcode, svg, preview png, prepared image and settings txt. Returns result dict."""
+    s = {**DEFAULTS, **s}
+    pl = place(comp, s)
+    name = s['name'].strip() or default_name(s, comp['stipples'])
+    out_dir, gc_dir = output_dirs(s)
+    pw, ph = pl['paper']
+    files = {
+        'gcode': os.path.join(gc_dir, name + '.gcode'),
+        'svg': os.path.join(out_dir, name + '.svg'),
+        'preview': os.path.join(out_dir, name + '_preview.png'),
+        'settings': os.path.join(out_dir, name + '_settings.txt'),
+    }
+    with open(files['gcode'], 'w', newline='\n') as f:
+        f.write('\n'.join(gcode_lines(pl['P_work'], s)) + '\n')
+    write_svg(files['svg'], pl['P_paper'], pw, ph, float(s['pen_mm']))
+    preview = render(pl['P_paper'], pw, ph, float(s['pen_mm']))
+    preview.save(files['preview'])
+    if prepared is not None:
+        files['prepared'] = os.path.join(out_dir, name + '_prepared.png')
+        prepared.save(files['prepared'])
+    lines = [f'TSP art settings - {datetime.datetime.now():%Y-%m-%d %H:%M}', '', '[settings]']
+    lines += [f'{k} = {s[k]}' for k in DEFAULTS]
+    lines += ['', '[path computed with]'] + [f'{k} = {v}' for k, v in comp['compute_settings'].items()]
+    if prep:
+        lines += ['', '[image preparation]'] + [f'{k} = {v}' for k, v in prep.items() if k != 'strokes']
+        lines.append(f'strokes = {len(prep.get("strokes", []))}')
+    lines += ['', '[result]'] + [f'{k} = {v}' for k, v in pl['info'].items()]
+    with open(files['settings'], 'w') as f:
+        f.write('\n'.join(lines) + '\n')
+    return {**pl, 'files': files, 'preview_image': preview}
+
+
+# =========================================================================== CLI
+def main():
+    ap = argparse.ArgumentParser(description='Prepared image (white background) -> TSP drawing + G-code.')
+    ap.add_argument('image')
+    ap.add_argument('--stipples', '-n', type=int, default=DEFAULTS['stipples'])
+    ap.add_argument('--paper', default=DEFAULTS['paper'], choices=list(PAPERS) + ['Custom'])
+    ap.add_argument('--orientation', default=DEFAULTS['orientation'], choices=['portrait', 'landscape'])
+    ap.add_argument('--margin', type=float, default=DEFAULTS['margin'])
+    ap.add_argument('--pen', type=float, default=DEFAULTS['pen_mm'], help='pen width mm')
+    ap.add_argument('--gamma', type=float, default=DEFAULTS['gamma'])
+    ap.add_argument('--white-cutoff', type=float, default=DEFAULTS['white_cutoff'])
+    ap.add_argument('--max-dark', type=float, default=DEFAULTS['max_dark'])
+    ap.add_argument('--no-detail', action='store_true')
+    ap.add_argument('--line-style', default=DEFAULTS['line_style'], choices=list(LINE_STYLES))
+    ap.add_argument('--start', default=DEFAULTS['start_at'], choices=sorted(set(ENDPOINTS.values())))
+    ap.add_argument('--end', default=DEFAULTS['end_at'], choices=sorted(set(ENDPOINTS.values())))
+    ap.add_argument('--out-dir', default='')
+    ap.add_argument('--gcode-dir', default='')
+    a = ap.parse_args()
+    s = {**DEFAULTS, 'image': a.image, 'stipples': a.stipples, 'paper': a.paper,
+         'orientation': a.orientation, 'margin': a.margin, 'pen_mm': a.pen, 'gamma': a.gamma,
+         'white_cutoff': a.white_cutoff, 'max_dark': a.max_dark, 'detail': not a.no_detail,
+         'start_at': a.start, 'end_at': a.end, 'line_style': a.line_style, 'out_dir': a.out_dir, 'gcode_dir': a.gcode_dir}
+    t0 = time.time()
+    last_print = 0.0
+
+    def prog(f, txt):
+        nonlocal last_print
+        if time.time() - last_print > 0.5 or f >= 1:
+            last_print = time.time()
+            print(f'\r[{f * 100:5.1f}%] {txt}'.ljust(90), end='', flush=True)
+
+    gray = prepare(load_photo(a.image), PREP_DEFAULTS)
+    comp = compute(gray, s, prog, log=print)
+    r = export(comp, s)
+    print(f'\nDone in {(time.time() - t0) / 60:.1f} min')
+    for k, v in r['info'].items():
+        print(f'  {k}: {json.dumps(v) if isinstance(v, list) else v}')
+    for v in r['files'].values():
+        print('  ' + v)
+
+
+if __name__ == '__main__':
+    main()

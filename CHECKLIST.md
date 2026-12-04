@@ -1,0 +1,39 @@
+# Manual window check (about 10 minutes)
+
+Run `python tsp_gui.py`. Tick each line, and take a screenshot of anything that looks wrong.
+
+## Looks
+- [ ] The window opens without errors, and text is sharp (not blurry) on your screen scaling.
+- [ ] Nothing is cut off: all four tabs on the left show every field and button, and Generate, Cancel and Re-export are visible at the bottom.
+- [ ] Resizing the window rescales the picture and previews.
+
+## Picture tab
+- [ ] **Open picture...** with a phone photo: it shows the right way up.
+- [ ] **Crop**: dragging a rectangle shows a yellow dashed box, and the dots view and quick preview change.
+- [ ] **Subject**: drag a box, then **Cut out background**. The window stays responsive, the status says it is working, and after a few seconds the background turns pale red.
+- [ ] **Remove brush** over a bit of floor that was kept, then **Keep brush** over part of the subject that was removed, then cut out again. Both get fixed.
+- [ ] Unticking **Use the cut-out** brings the background back, and ticking it removes it again.
+- [ ] The **soft edge / brightness / contrast** sliders change the dots view right away and the quick preview after about a second.
+- [ ] **Rotate left/right** and **Mirror** turn the picture and clear crop, box and strokes.
+
+## Drawing tab
+- [ ] The stipples slider and the number box stay in sync, both ways.
+- [ ] **Suggest** gives about 30,000 on A4 and about 60,000 on A3 with a 0.1 mm pen.
+- [ ] Changing gamma, white cutoff, darkness limit and detail boost updates "What the dots see".
+
+## Paper & board
+- [ ] Changing paper, orientation and placement updates the **Board placement** view. The paper turns red outside the area.
+
+## Generate
+- [ ] At about 30,000 dots: the progress bar moves through step 1, 2 and 3 of 3, with a time left. Generate is disabled while it runs.
+- [ ] When it is done: a beep, the taskbar button flashes, the Result tab shows the drawing, and the summary lists the files.
+- [ ] The G-code opens in CNCjs and its preview matches.
+- [ ] **Cancel** in the middle of a run stops it within a second or two.
+- [ ] **Re-export** after moving the paper is instant, and the board view shows the new position.
+
+## Presets
+- [ ] **Save as preset...**, restart the program: the preset is still there, and loading it restores the settings.
+- [ ] **Delete** removes your own preset, but not the built-in ones.
+
+## Remembered settings
+- [ ] Close and reopen the program: the last picture and settings come back.

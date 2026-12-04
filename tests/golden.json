@@ -1,0 +1,23 @@
+{
+ "versions": {
+  "numpy": "2.5.3",
+  "scipy": "1.18.1"
+ },
+ "cases": {
+  "auto_ends": {
+   "dots_sha": "64f0a14047f60fc8",
+   "gcode_sha": "6e4103ed82814047",
+   "line_mm": 7142.82
+  },
+  "fixed_ends": {
+   "dots_sha": "64f0a14047f60fc8",
+   "gcode_sha": "fb3f923195f4b540",
+   "line_mm": 7144.93
+  },
+  "classic": {
+   "dots_sha": "64f0a14047f60fc8",
+   "gcode_sha": "55250a49ae4db5c7",
+   "line_mm": 7267.97
+  }
+ }
+}
