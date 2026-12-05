@@ -1021,6 +1021,38 @@ def picture_on_paper(gray, s, px_per_mm=4):
     return out
 
 
+def quick_image(gray, s, cancel=None, level=True, detail_map=None, px_per_mm=4):
+    """Rough preview of the drawing on its paper: (image, dots used). level True = quick,
+    'draft' = draft (see compute)."""
+    comp = compute(gray, s, cancel=cancel, quick=level, detail_map=detail_map)
+    pl = place(comp, s)
+    pw, ph = pl['paper']
+    img = render(pl['P_paper'], pw, ph, s['pen_mm'], px_per_mm=px_per_mm,
+                 tone_from=(s['stipples'], comp['stipples']))
+    return mark_jumps(img, pl['jump_segments'], px_per_mm, s['pen_mm']), comp['stipples']
+
+
+VARIANT_KINDS = {'style': 'Line styles', 'gamma': 'Contrast (gamma)', 'smooth': 'Corner rounding'}
+
+
+def variants(s, kind):
+    """[(field, value, settings)] to compare side by side: every line style, or the current
+    gamma / rounding and its neighbours. The current value is always one of them."""
+    if kind == 'style':
+        field, vals = 'line_style', list(LINE_STYLES)
+    elif kind == 'gamma':
+        if s.get('tone_model', 'gamma') != 'gamma':
+            raise ValueError('Contrast variants need the gamma tone model (Drawing tab).')
+        g = float(s['gamma'])
+        field = 'gamma'
+        vals = sorted({round(max(0.3, min(6.0, g * f)), 2) for f in (0.5, 0.7, 0.85, 1, 1.2, 1.5)})
+    elif kind == 'smooth':
+        field, vals = 'smooth', list(SMOOTH_LABELS.values())
+    else:
+        raise ValueError(f'Unknown kind of variants: {kind}')
+    return [(field, val, {**s, field: val}) for val in vals]
+
+
 def mark_jumps(img, segments, px_per_mm, pen_mm=0.1):
     """Copy of a rendered drawing with the long jumps drawn over it in red."""
     out = img.convert('RGB')

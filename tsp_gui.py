@@ -16,6 +16,7 @@ import threading
 import time
 import tkinter as tk
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from PIL import Image, ImageTk
@@ -31,6 +32,8 @@ HOME = os.path.expanduser('~')
 CONFIG = os.path.join(HOME, '.tsp_gui_settings.json')
 PRESETS = os.path.join(HOME, '.tsp_gui_presets.json')
 GALLERY = gallery.DEFAULT_DIR
+# variants run side by side; each one already spreads its nearest-dot search over every core
+VARIANT_THREADS = max(2, min(6, (os.cpu_count() or 2) - 1))
 TITLE = 'TSP art for the polargraph'
 # settings shown in a drop-down by a readable label but stored as a short key
 LABELLED = {'start_at': core.ENDPOINTS, 'end_at': core.ENDPOINTS, 'line_style': core.LINE_STYLE_LABELS,
@@ -339,8 +342,9 @@ class App(tk.Tk):
         self.cv_board = tk.Canvas(self.views, background='#f4f1ea', highlightthickness=0)
         self.cv_ba = tk.Canvas(self.views, background='#e8e8e8', highlightthickness=0, cursor='sb_h_double_arrow')
         self.sim = plot_sim.PlotSimulator(self.views)
+        self.var_box = self._variants_view(self.views)
         for c, t in ((self.cv_pic, 'Picture'), (self.cv_dots, 'What the dots see'),
-                     (self.cv_quick, 'Quick preview'), (self.cv_result, 'Result'),
+                     (self.cv_quick, 'Quick preview'), (self.var_box, 'Variants'), (self.cv_result, 'Result'),
                      (self.cv_ba, 'Before / after'),
                      (self.cv_board, 'Board placement'), (self.sim, 'Plot simulator')):
             self.views.add(c, text=t)
@@ -983,13 +987,8 @@ class App(tk.Tk):
 
         def work():
             try:
-                comp = core.compute(gray, s, cancel=stop, quick=level, detail_map=dmap)
-                pl = core.place(comp, s)
-                pw, ph = pl['paper']
-                img = core.render(pl['P_paper'], pw, ph, s['pen_mm'], px_per_mm=4,
-                                  tone_from=(s['stipples'], comp['stipples']))
-                img = core.mark_jumps(img, pl['jump_segments'], 4, s['pen_mm'])
-                self.q.put(('quick', (job, img, comp['stipples'], key)))
+                img, n = core.quick_image(gray, s, stop, level, dmap)
+                self.q.put(('quick', (job, img, n, key)))
             except core.Cancelled:
                 pass
             except Exception as e:
@@ -1017,6 +1016,127 @@ class App(tk.Tk):
         else:
             self._show(self.cv_quick, img, 'quick',
                        f'Rough preview with {n:,} dots on the paper - Generate makes the real one')
+
+    # ------------------------------------------------------------------ variants (39)
+    def _variants_view(self, parent):
+        box = ttk.Frame(parent)
+        top = ttk.Frame(box, padding=(4, 4))
+        top.pack(fill='x')
+        ttk.Label(top, text='Compare').pack(side='left')
+        self.var_kind = tk.StringVar(value=core.VARIANT_KINDS['style'])
+        ttk.Combobox(top, textvariable=self.var_kind, values=list(core.VARIANT_KINDS.values()),
+                     state='readonly', width=18).pack(side='left', padx=4)
+        ttk.Button(top, text='Make variants', command=self._make_variants).pack(side='left')
+        self.var_lbl = ttk.Label(top, foreground='#666')
+        self.var_lbl.pack(side='left', padx=8)
+        self.cv_var = tk.Canvas(box, background='#e8e8e8', highlightthickness=0, cursor='hand2')
+        self.cv_var.pack(fill='both', expand=True)
+        self.cv_var.bind('<Configure>', lambda e: self._draw_variants())
+        self.cv_var.bind('<ButtonPress-1>', self._variant_click)
+        self.var_job, self.var_items, self.var_cells, self.var_stop = 0, [], [], None
+        return box
+
+    def _variant_caption(self, field, value):
+        if field == 'gamma':
+            return f'gamma {value:g}'
+        names = {v: k for k, v in LABELLED[field].items()}
+        return names.get(value, str(value))
+
+    def _make_variants(self):
+        if self.prepared_small is None:
+            self.var_lbl.configure(text='Open a picture first')
+            return
+        try:
+            s = self._settings()
+            kind = next(k for k, v in core.VARIANT_KINDS.items() if v == self.var_kind.get())
+            todo = core.variants(s, kind)
+        except (ValueError, StopIteration) as e:
+            self.var_lbl.configure(text=str(e))
+            return
+        if self.var_stop is not None:
+            self.var_stop.set()
+        stop = self.var_stop = threading.Event()
+        self.var_job += 1
+        job, gray, dmap = self.var_job, self.prepared_small, self.detail_small
+        self.var_items = [{'field': f, 'value': val, 'caption': self._variant_caption(f, val),
+                           'img': None, 'note': 'working ...'} for f, val, _ in todo]
+        self.var_lbl.configure(text=f'Making {len(todo)} previews on {VARIANT_THREADS} threads ...')
+        self.var_t0 = time.time()
+        self._draw_variants()
+
+        def one(i, vs):
+            if stop.is_set():
+                return
+            try:
+                img, n = core.quick_image(gray, vs, stop, True, dmap)
+                self.q.put(('variant', (job, i, img, f'{n:,} dots')))
+            except core.Cancelled:
+                pass
+            except Exception as e:
+                self.q.put(('variant', (job, i, None, str(e))))
+
+        def work():
+            with ThreadPoolExecutor(VARIANT_THREADS) as ex:
+                for i, (_, _, vs) in enumerate(todo):
+                    ex.submit(one, i, vs)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _variant_arrived(self, job, i, img, note):
+        if job != self.var_job:
+            return
+        self.var_items[i].update(img=img, note=note)
+        if all(it['img'] is not None or it['note'] != 'working ...' for it in self.var_items):
+            self.var_lbl.configure(text=f'{len(self.var_items)} previews in '
+                                        f'{nice_time(time.time() - self.var_t0)}. Click one to use it.')
+        self._draw_variants()
+
+    def _draw_variants(self):
+        c = self.cv_var
+        c.delete('all')
+        self.var_cells = []
+        n = len(self.var_items)
+        W, H = max(c.winfo_width(), 50), max(c.winfo_height(), 50)
+        if not n:
+            c.create_text(W // 2, H // 2, fill='#777', width=W - 40, text=(
+                'Pick what to compare and press "Make variants": quick previews side by side. '
+                'Click one to use its setting.'))
+            return
+        cols = min(n, max(1, round((n * W / H) ** 0.5)))
+        rows = -(-n // cols)
+        cw, ch = W / cols, H / rows
+        try:
+            s = self._settings()
+            current = {f: s.get(f) for f in ('line_style', 'gamma', 'smooth')}
+        except ValueError:
+            current = {}
+        for i, it in enumerate(self.var_items):
+            x0, y0 = (i % cols) * cw, (i // cols) * ch
+            self.var_cells.append((x0, y0, x0 + cw, y0 + ch))
+            if current.get(it['field']) == it['value']:
+                c.create_rectangle(x0 + 2, y0 + 2, x0 + cw - 2, y0 + ch - 2, outline='#2a6fdb', width=3)
+            short = it['caption'].split(' (')[0]
+            c.create_text(x0 + cw / 2, y0 + ch - 17, text=f'{short}\n{it["note"]}', fill='#333',
+                          justify='center', width=cw - 8)
+            img = it['img']
+            if img is None:
+                continue
+            k = min((cw - 12) / img.width, (ch - 42) / img.height)
+            if k <= 0:
+                continue
+            small = img.resize((max(1, int(img.width * k)), max(1, int(img.height * k))),
+                               Image.Resampling.LANCZOS)
+            self._imgs[f'var{i}'] = ImageTk.PhotoImage(small)
+            c.create_image(x0 + cw / 2, y0 + (ch - 34) / 2, image=self._imgs[f'var{i}'])
+
+    def _variant_click(self, ev):
+        for i, (x0, y0, x1, y1) in enumerate(self.var_cells):
+            if x0 <= ev.x < x1 and y0 <= ev.y < y1:
+                it = self.var_items[i]
+                f, val = it['field'], it['value']
+                self.v[f].set(self._variant_caption(f, val) if f in LABELLED else f'{val:g}')
+                self.status.configure(text=f'Using {it["caption"]}')
+                self._draw_variants()
+                return
 
     def _draw_result(self):
         if self.result is None:
@@ -1171,6 +1291,8 @@ class App(tk.Tk):
             self._cutout_done(kind, *data)
         elif kind == 'quick':
             self._quick_arrived(*data)
+        elif kind == 'variant':
+            self._variant_arrived(*data)
 
     def _show_progress(self, f, text):
         self.bar['value'] = f * BAR_MAX

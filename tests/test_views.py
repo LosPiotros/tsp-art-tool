@@ -126,3 +126,31 @@ def test_before_after_view_after_generate(app, tmp_path):
     pump(app, 0.3)
     assert app._ba_box is not None
     assert os.path.isfile(app.result['files']['gcode'])
+
+
+def test_variant_settings(settings):
+    styles = core.variants(settings, 'style')
+    assert [v for _, v, _ in styles] == list(core.LINE_STYLES)
+    gam = core.variants({**settings, 'gamma': 2.5}, 'gamma')
+    assert 2.5 in [v for _, v, _ in gam] and all(0 < v <= 10 for _, v, _ in gam)
+    assert all(vs['gamma'] == v and not core.check_settings(vs) for _, v, vs in gam)
+    with pytest.raises(ValueError, match='gamma tone model'):
+        core.variants({**settings, 'tone_model': 'ink'}, 'gamma')
+    assert [v for _, v, _ in core.variants(settings, 'smooth')] == ['off', 'light', 'strong']
+
+
+def test_variants_view_makes_previews_and_click_uses_one(app, tmp_path):
+    import tsp_gui
+    p = str(tmp_path / 'face.png')
+    make_face(400).convert('RGB').save(p)
+    app._open_picture(p)
+    pump(app, 1.0)
+    app.var_kind.set(core.VARIANT_KINDS['smooth'])
+    app.views.select(app.var_box)
+    app._make_variants()
+    assert pump(app, 60, until=lambda: all(it['img'] is not None for it in app.var_items))
+    assert len(app.var_items) == 3 and 'Click one' in app.var_lbl.cget('text')
+    pump(app, 0.3)
+    x0, y0, x1, y1 = app.var_cells[2]
+    app._variant_click(type('E', (), {'x': (x0 + x1) / 2, 'y': (y0 + y1) / 2})())
+    assert tsp_gui.core.SMOOTH_LABELS[app.v['smooth'].get()] == 'strong'
