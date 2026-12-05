@@ -134,6 +134,10 @@ REF_STIPPLES, REF_AREA, REF_PEN = 30000, 210.0 * 211.0, 0.1   # the cat on A4 wi
 QUICK_RES = 700                          # working width in px
 QUICK_MIN_DOTS, QUICK_MAX_DOTS = 2000, 6000
 QUICK_GENERATIONS = 12
+# quick='draft': the live preview while a setting is being changed
+DRAFT_RES = 350
+DRAFT_MIN_DOTS, DRAFT_MAX_DOTS = 800, 1500
+DRAFT_GENERATIONS = 4
 
 
 class Cancelled(Exception):
@@ -930,7 +934,9 @@ def compute(gray, s, progress=_noop, cancel=None, quick=False, log=_noop, detail
     'compute_settings': the settings that shaped the line}."""
     s = {**DEFAULTS, **s}
     n = int(s['stipples'])
-    if quick:   # a fifth of the dots, within limits
+    if quick == 'draft':     # while a slider moves: about a tenth of a second
+        res, n, gens = DRAFT_RES, max(DRAFT_MIN_DOTS, min(DRAFT_MAX_DOTS, n // 20)), DRAFT_GENERATIONS
+    elif quick:   # a fifth of the dots, within limits
         res, n, gens = QUICK_RES, max(QUICK_MIN_DOTS, min(QUICK_MAX_DOTS, n // 5)), QUICK_GENERATIONS
     else:       # working width grows with the dots, 2000..2800 px
         res, gens = int(min(2800, max(2000, math.sqrt(n * 130)))), int(s['generations'])
@@ -992,6 +998,27 @@ def render(P_paper, pw, ph, pen_mm=0.1, px_per_mm=10, tone_from=None):
     ImageDraw.Draw(img).line([tuple(p) for p in P_paper * px_per_mm], fill=0,
                              width=max(1, int(round(w))))
     return img
+
+
+def render_true(P_paper, pw, ph, pen_mm=0.1, px_per_mm=4, max_side=9000):
+    """The drawing at its real pen width even when the pen is thinner than a pixel: drawn
+    several times larger, then shrunk, so thin lines become the right shade of grey."""
+    ss = max(2, math.ceil(3 / max(pen_mm * px_per_mm, 1e-6)))       # pen at least 3 px when big
+    ss = max(1, min(ss, int(max_side / (max(pw, ph) * px_per_mm))))
+    big = render(P_paper, pw, ph, pen_mm, px_per_mm * ss)
+    return big.resize((int(round(pw * px_per_mm)), int(round(ph * px_per_mm))), Image.Resampling.BOX)
+
+
+def picture_on_paper(gray, s, px_per_mm=4):
+    """The prepared picture placed on the paper exactly where the drawing goes."""
+    s = {**DEFAULTS, **s}
+    pw, ph = paper_size(s)
+    sc, ox, oy = fit_params(gray.width, gray.height, s)
+    out = Image.new('L', (int(round(pw * px_per_mm)), int(round(ph * px_per_mm))), 255)
+    size = (max(1, round(gray.width * sc * px_per_mm)), max(1, round(gray.height * sc * px_per_mm)))
+    out.paste(gray.convert('L').resize(size, Image.Resampling.LANCZOS),
+              (round(ox * px_per_mm), round(oy * px_per_mm)))
+    return out
 
 
 def mark_jumps(img, segments, px_per_mm, pen_mm=0.1):

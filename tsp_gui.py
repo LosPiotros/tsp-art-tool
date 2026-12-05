@@ -48,6 +48,7 @@ BOLD = ('Segoe UI', 9, 'bold')
 ERR_COLOUR, WARN_COLOUR, OK_COLOUR = '#b00020', '#a15c00', '#1b6e20'
 POLL_MS = 100            # how often the window reads messages from the worker threads
 QUICK_DELAY_MS = 700     # quiet time after a change before the quick preview starts
+DRAFT_DELAY_MS = 80      # the draft preview (about 0.1 s of work) follows changes this fast
 UNDO_DELAY_MS = 600      # quiet time after a change before it becomes one undo step
 BAR_MAX = 1000           # progress bar steps
 MIN_BOX = 0.02           # crop / subject boxes smaller than this (fraction) are clicks
@@ -165,6 +166,16 @@ def write_user_presets(user):
     write_json(PRESETS, user)
 
 
+BA_PX_PER_MM = 3        # before / after images: paper mm -> px (A4 = 630 x 891)
+
+
+def before_after(r, s, gray):
+    """(picture, drawing at real pen width) on the paper, same size, for the Before / after view."""
+    pw, ph = r['paper']
+    return (core.picture_on_paper(gray, s, BA_PX_PER_MM),
+            core.render_true(r['P_paper'], pw, ph, float(s['pen_mm']), BA_PX_PER_MM))
+
+
 def result_report(r, s, changed=()):
     """Text for the info box after Generate or Re-export, as (text, tag) parts."""
     info = r['info']
@@ -224,8 +235,11 @@ class App(tk.Tk):
         self.pic_gen = 0             # bumps whenever the picture or its orientation changes
         self.quick = None
         self.quick_job = 0
-        self.quick_after = None
-        self.quick_cancel = None     # threading.Event of the running quick preview
+        self.ba_split = 0.5          # before / after divider, 0..1 from the left
+        self._ba_box = None
+        self.preview_after = {}      # 'draft' / 'quick' -> pending after() id
+        self.preview_stop = {}       # 'draft' / 'quick' -> threading.Event of the running one
+        self.quick_shown = (0, '')   # (change number, 'draft' or 'quick') on screen
         self._imgs = {}
         self._drag = None
         self._disp = None
@@ -251,6 +265,7 @@ class App(tk.Tk):
         for seq in ('<Control-y>', '<Control-Y>', '<Control-Shift-Z>', '<Control-Shift-z>'):
             self.bind_all(seq, lambda e: self._redo())
         self.after(POLL_MS, self._poll)
+        self.after_idle(self._draw_board)            # also sets the safe-to-plot label
         if CONFIG_PROBLEM:
             self.status.configure(text=CONFIG_PROBLEM)
         last = self.v['image'].get()
@@ -318,11 +333,16 @@ class App(tk.Tk):
         self.cv_quick = tk.Canvas(self.views, background='#e8e8e8', highlightthickness=0)
         self.cv_result = tk.Canvas(self.views, background='#e8e8e8', highlightthickness=0)
         self.cv_board = tk.Canvas(self.views, background='#f4f1ea', highlightthickness=0)
+        self.cv_ba = tk.Canvas(self.views, background='#e8e8e8', highlightthickness=0, cursor='sb_h_double_arrow')
         self.sim = plot_sim.PlotSimulator(self.views)
         for c, t in ((self.cv_pic, 'Picture'), (self.cv_dots, 'What the dots see'),
                      (self.cv_quick, 'Quick preview'), (self.cv_result, 'Result'),
+                     (self.cv_ba, 'Before / after'),
                      (self.cv_board, 'Board placement'), (self.sim, 'Plot simulator')):
             self.views.add(c, text=t)
+        self.cv_ba.bind('<Configure>', lambda e: self._draw_ba())
+        for seq in ('<ButtonPress-1>', '<B1-Motion>'):
+            self.cv_ba.bind(seq, self._ba_drag)
         self.cv_pic.bind('<Configure>', lambda e: self._draw_picture())
         self.cv_dots.bind('<Configure>', lambda e: self._draw_dots())
         self.cv_quick.bind('<Configure>', lambda e: self._draw_quick())
@@ -936,46 +956,60 @@ class App(tk.Tk):
         self._show(self.cv_dots, img, 'dots', 'Black = most dots, white = no dots')
 
     def _schedule_quick(self):
-        if self.quick_after is not None:
-            self.after_cancel(self.quick_after)
-        self.quick_after = self.after(QUICK_DELAY_MS, self._run_quick)
+        """A setting changed: a draft preview almost at once (it keeps up with a slider being
+        dragged), then the proper quick preview once things are quiet."""
+        self.quick_job += 1
+        for key, delay, level in (('draft', DRAFT_DELAY_MS, 'draft'), ('quick', QUICK_DELAY_MS, True)):
+            if self.preview_after.get(key) is not None:
+                self.after_cancel(self.preview_after[key])
+            self.preview_after[key] = self.after(delay, lambda k=key, lv=level: self._run_quick(k, lv))
 
-    def _run_quick(self):
-        self.quick_after = None
+    def _run_quick(self, key='quick', level=True):
+        self.preview_after[key] = None
         if self.prepared_small is None:
             return
         try:
             s = self._settings()
         except ValueError:
             return
-        self.quick_job += 1
         job, gray, dmap = self.quick_job, self.prepared_small, self.detail_small
-        if self.quick_cancel is not None:
-            self.quick_cancel.set()                   # the older preview is out of date: stop it
-        stop = self.quick_cancel = threading.Event()
+        if self.preview_stop.get(key) is not None:
+            self.preview_stop[key].set()              # the older preview is out of date: stop it
+        stop = self.preview_stop[key] = threading.Event()
 
         def work():
             try:
-                comp = core.compute(gray, s, cancel=stop, quick=True, detail_map=dmap)
+                comp = core.compute(gray, s, cancel=stop, quick=level, detail_map=dmap)
                 pl = core.place(comp, s)
                 pw, ph = pl['paper']
                 img = core.render(pl['P_paper'], pw, ph, s['pen_mm'], px_per_mm=4,
                                   tone_from=(s['stipples'], comp['stipples']))
                 img = core.mark_jumps(img, pl['jump_segments'], 4, s['pen_mm'])
-                self.q.put(('quick', (job, img, comp['stipples'])))
+                self.q.put(('quick', (job, img, comp['stipples'], key)))
             except core.Cancelled:
                 pass
             except Exception as e:
-                self.q.put(('quick', (job, None, str(e))))
+                self.q.put(('quick', (job, None, str(e), key)))
         threading.Thread(target=work, daemon=True).start()
+
+    def _quick_arrived(self, job, img, n, key):
+        """Show a preview unless it is out of date: a draft never replaces the proper preview
+        of the same or a newer change."""
+        if job != self.quick_job or (key == 'draft' and self.quick_shown == (job, 'quick')):
+            return                                   # settings changed since, or already better
+        self.quick_shown = (job, key)
+        self.quick = (img, n, key)
+        self._draw_quick()
 
     def _draw_quick(self):
         if self.quick is None:
             self._show(self.cv_quick, None, 'quick', 'The quick preview appears here')
             return
-        img, n = self.quick
+        img, n, key = self.quick
         if img is None:
             self._show(self.cv_quick, None, 'quick', f'No quick preview: {n}')
+        elif key == 'draft':
+            self._show(self.cv_quick, img, 'quick', f'Draft with {n:,} dots while you adjust ...')
         else:
             self._show(self.cv_quick, img, 'quick',
                        f'Rough preview with {n:,} dots on the paper - Generate makes the real one')
@@ -989,6 +1023,40 @@ class App(tk.Tk):
                                   self.result_settings['pen_mm'])
             self._show(self.cv_result, img, 'result',
                        'Long jumps in red. Open the _preview.png at 100% to judge the real line density')
+
+    def _ba_drag(self, ev):
+        if self._ba_box is None:
+            return
+        x0, w = self._ba_box
+        self.ba_split = min(max((ev.x - x0) / max(w, 1), 0.0), 1.0)
+        self._draw_ba()
+
+    def _draw_ba(self):
+        """Before / after: the picture left of the divider, the drawing at its real pen width
+        right of it (drag on the view to move the divider)."""
+        c = self.cv_ba
+        c.delete('all')
+        self._ba_box = None
+        ba = self.result.get('before_after') if self.result else None
+        if not ba:
+            self._show(c, None, 'ba', 'After Generate: drag across the picture to compare it with the drawing')
+            return
+        before, after = ba
+        cw, ch = canvas_size(c)
+        _, w, h = fit_size(before.width, before.height, cw - 20, ch - 40)
+        x = int(round(self.ba_split * before.width))
+        img = after.copy()
+        img.paste(before.crop((0, 0, x, before.height)), (0, 0))
+        self._imgs['ba'] = ImageTk.PhotoImage(img.resize((w, h), Image.Resampling.LANCZOS))
+        x0, y0 = (cw - w) / 2, 10
+        self._ba_box = (x0, w)
+        c.create_image(x0, y0, image=self._imgs['ba'], anchor='nw')
+        sx = x0 + self.ba_split * w
+        c.create_line(sx, y0, sx, y0 + h, fill='#0057b7', width=2)
+        c.create_text(x0 + 6, y0 + 6, anchor='nw', text='picture', fill='#0057b7', font=BOLD)
+        c.create_text(x0 + w - 6, y0 + 6, anchor='ne', text='drawing, real pen width', fill='#0057b7', font=BOLD)
+        c.create_text(cw / 2, y0 + h + 14, text='Drag across the view to move the divider. Same size as on '
+                      'the paper; the grey of the drawing is what the pen gives.', fill='#666', font=FONT)
 
     def _paper_changed(self):
         self._draw_board()
@@ -1022,6 +1090,8 @@ class App(tk.Tk):
                                     detail_map=core.prepare_detail(photo, prep))
                 self.q.put(('prog', (0.98, 'Writing files ...')))
                 r = core.export(comp, s, prep, gray)
+                r['prepared_gray'] = gray
+                r['before_after'] = before_after(r, s, gray)
                 self.q.put(('done', (r, s, comp, prep)))
             except core.Cancelled:
                 self.q.put(('cancelled', None))
@@ -1051,6 +1121,10 @@ class App(tk.Tk):
             return
         try:
             r = core.export(self.comp, s, self.comp_prep)
+            gray = self.result.get('prepared_gray') if self.result else None
+            if gray is not None:
+                r['prepared_gray'] = gray
+                r['before_after'] = before_after(r, s, gray)
         except Exception as e:
             messagebox.showerror('Re-export', str(e))
             return
@@ -1092,10 +1166,7 @@ class App(tk.Tk):
         elif kind in ('mask', 'mask_err'):
             self._cutout_done(kind, *data)
         elif kind == 'quick':
-            job, img, n = data
-            if job == self.quick_job:     # drop previews of settings that changed since
-                self.quick = (img, n)
-                self._draw_quick()
+            self._quick_arrived(*data)
 
     def _show_progress(self, f, text):
         self.bar['value'] = f * BAR_MAX
@@ -1160,6 +1231,7 @@ class App(tk.Tk):
                       s['feed'] if r['feeds'] is None else r['feeds'], s['accel'], s['jdev'],
                       core.gcode_line_numbers(r['P_work'], s))
         self._draw_result()
+        self._draw_ba()
         self._draw_board()
         self.views.select(self.cv_board if info['area_errors'] else self.cv_result)
         if info['area_errors']:
