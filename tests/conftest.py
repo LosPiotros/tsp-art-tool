@@ -49,3 +49,14 @@ def settings(tmp_path):
 @pytest.fixture
 def face():
     return make_face()
+
+
+@pytest.fixture(autouse=True)
+def private_gallery(tmp_path, monkeypatch):
+    """No test writes into the real gallery folder in the home directory."""
+    import gallery
+    folder = str(tmp_path / 'gallery')
+    monkeypatch.setattr(gallery, 'DEFAULT_DIR', folder)
+    if 'tsp_gui' in sys.modules:
+        monkeypatch.setattr(sys.modules['tsp_gui'], 'GALLERY', folder)
+    return folder
