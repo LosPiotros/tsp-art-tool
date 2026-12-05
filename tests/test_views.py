@@ -80,6 +80,36 @@ def test_safe_label_follows_the_placement(app):
     assert 'Cannot check' in app.safe_lbl.cget('text')
 
 
+def test_history_jump_and_labels():
+    from history import History, describe_change
+    h = History(0)
+    for k in (1, 2, 3):
+        h.record(k, f'step {k}')
+    assert h.jump(1) == 1
+    assert h.timeline() == [('Start', False), ('step 1', True), ('step 2', False), ('step 3', False)]
+    assert h.redo() == 2 and h.jump(3) == 3 and h.jump(3) is None
+    h.jump(0)
+    h.record(9, 'new')
+    assert [lab for lab, _ in h.timeline()] == ['Start', 'new']
+    a = {'v': {'stipples': '30000'}, 'prep': {'strokes': []}, 'mask': None}
+    b = {'v': {'stipples': '20000'}, 'prep': {'strokes': [('more', 0.02, [(0.1, 0.1)])]}, 'mask': None}
+    assert describe_change(a, b) == 'stipples = 20000, more brush stroke'
+
+
+def test_history_panel_jumps_back(app):
+    pump(app, 0.3)
+    app.v['stipples'].set('12345')
+    app._flush()
+    app.v['gamma'].set('1.5')
+    app._flush()
+    assert app.hist_list.size() == 3 and 'gamma' in app.hist_list.get(2)
+    app.hist_list.selection_clear(0, 'end')
+    app.hist_list.selection_set(1)
+    app._history_jump()
+    assert app.v['gamma'].get() != '1.5' and app.v['stipples'].get() == '12345'
+    assert app.hist_list.curselection() == (1,)
+
+
 def test_before_after_view_after_generate(app, tmp_path):
     p = str(tmp_path / 'face.png')
     make_face(400).convert('RGB').save(p)

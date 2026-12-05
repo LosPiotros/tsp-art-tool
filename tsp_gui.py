@@ -23,7 +23,7 @@ from PIL import Image, ImageTk
 import plot_sim
 import project_file
 import tsp_core as core
-from history import History, Ref
+from history import History, Ref, describe_change
 from machine import MachineConfig
 
 HOME = os.path.expanduser('~')
@@ -306,6 +306,7 @@ class App(tk.Tk):
         self._tab_drawing(tabs)
         self._tab_board(tabs)
         self._tab_output(tabs)
+        self._tab_history(tabs)
 
         run = ttk.Frame(left)
         run.pack(fill='x', pady=(6, 0))
@@ -1267,8 +1268,48 @@ class App(tk.Tk):
     def _record(self):
         self._undo_after = None
         if self._drag is None:                      # not in the middle of a mouse drag
-            self.history.record(self._state())
+            new = self._state()
+            self.history.record(new, describe_change(self.history.done[-1], new))
         self._undo_buttons()
+
+    # ------------------------------------------------------------------ tab: history
+    def _tab_history(self, nb):
+        f = ttk.Frame(nb, padding=8)
+        nb.add(f, text='History')
+        ttk.Label(f, text='Every change, oldest first. Click a step to go back (or forward) to it.',
+                  foreground='#777', wraplength=360).pack(anchor='w')
+        box = ttk.Frame(f)
+        box.pack(fill='both', expand=True, pady=(4, 0))
+        self.hist_list = tk.Listbox(box, activestyle='none', font=FONT, exportselection=False)
+        sb = ttk.Scrollbar(box, command=self.hist_list.yview)
+        self.hist_list.configure(yscrollcommand=sb.set)
+        self.hist_list.pack(side='left', fill='both', expand=True)
+        sb.pack(side='left', fill='y')
+        self.hist_list.bind('<<ListboxSelect>>', lambda e: self._history_jump())
+
+    def _history_panel(self):
+        if not hasattr(self, 'hist_list') or not hasattr(self, 'history'):
+            return
+        lb = self.hist_list
+        lb.delete(0, 'end')
+        steps = self.history.timeline()
+        cur = next(i for i, (_, current) in enumerate(steps) if current)
+        for i, (label, _) in enumerate(steps):
+            lb.insert('end', f'{i + 1:>3}. {label}')
+            if i > cur:
+                lb.itemconfigure(i, foreground='#999')      # undone steps (redo)
+        lb.selection_clear(0, 'end')
+        lb.selection_set(cur)
+        lb.see(cur)
+
+    def _history_jump(self):
+        sel = self.hist_list.curselection()
+        if not sel or self.busy:
+            return
+        self._flush()
+        state = self.history.jump(sel[0])
+        if state is not None:
+            self._restore(state, f'Went to step {sel[0] + 1}')
 
     def _flush(self):
         if self._undo_after is not None:
@@ -1285,6 +1326,7 @@ class App(tk.Tk):
     def _undo_buttons(self):
         self.undo_btn.configure(state='normal' if self.history.can_undo() else 'disabled')
         self.redo_btn.configure(state='normal' if self.history.can_redo() else 'disabled')
+        self._history_panel()
 
     def _undo(self):
         if self.busy:
