@@ -35,6 +35,7 @@ PRESETS = os.path.join(HOME, '.tsp_gui_presets.json')
 GALLERY = gallery.DEFAULT_DIR
 # variants run side by side; each one already spreads its nearest-dot search over every core
 VARIANT_THREADS = max(2, min(6, (os.cpu_count() or 2) - 1))
+LEFT_MIN, LEFT_MAX = 410, 560    # settings panel width in px
 FOLLOW_MS = 3000             # how often 'Follow the plotter' asks CNCjs
 TITLE = 'TSP art for the polargraph'
 # settings shown in a drop-down by a readable label but stored as a short key
@@ -301,7 +302,7 @@ class App(tk.Tk):
 
         body = ttk.Frame(self)
         body.pack(fill='both', expand=True)
-        left = ttk.Frame(body, padding=(8, 0, 8, 8), width=410)
+        left = ttk.Frame(body, padding=(8, 0, 8, 8), width=LEFT_MIN)
         left.pack(side='left', fill='y')
         left.pack_propagate(False)
         right = ttk.Frame(body, padding=(0, 0, 8, 8))
@@ -315,6 +316,10 @@ class App(tk.Tk):
         self._tab_output(tabs)
         self._tab_history(tabs)
         self._tab_gallery(tabs)
+        # the panel is as wide as the widest settings tab needs (fonts and Windows scaling differ)
+        self.update_idletasks()
+        need = max(tabs.nametowidget(t).winfo_reqwidth() for t in tabs.tabs()) + 24
+        left.configure(width=max(LEFT_MIN, min(LEFT_MAX, need)))
 
         run = ttk.Frame(left)
         run.pack(fill='x', pady=(6, 0))
@@ -383,7 +388,9 @@ class App(tk.Tk):
 
     def _form(self, parent):
         f = ttk.Frame(parent, padding=8)
-        f.columnconfigure(1, weight=1)
+        # when the panel is too narrow, grid squeezes the column with weight first: let that be
+        # the grey hints (column 2), never the input boxes (column 1)
+        f.columnconfigure(2, weight=1)
         return f
 
     def _row(self, f, r, label, key, width=8, tip=None):
