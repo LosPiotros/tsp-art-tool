@@ -6,7 +6,7 @@ import math
 import numpy as np
 from scipy.ndimage import gaussian_filter, map_coordinates, sobel
 
-from line_styles import _chain
+from line_styles import _chain, long_joins
 from style_registry import LineStyle, register
 
 STROKE_SHARE = 5        # one stroke per this many stipples
@@ -74,10 +74,9 @@ def make(inp):
             polys.append((a, False))
     if not polys:
         raise ValueError('No strokes found. Try more detail or a darker picture.')
-    path = _chain(polys)
-    # stroke points are a quarter spacing apart, so only the joins between strokes are long;
+    path, joins = _chain(polys, with_joins=True)
     # a join over more than 3 dot spacings crosses paper that should stay white: a jump
-    return path, np.linalg.norm(np.diff(path, axis=0), axis=1) > 3 * spacing
+    return path, long_joins(path, joins, spacing, 3.0)
 
 
 register(LineStyle('flowfield', 'Flow-field hatching (engraving)', 'pattern', make,

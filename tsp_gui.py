@@ -343,7 +343,8 @@ class App(tk.Tk):
         # live updates
         for k in ('gamma', 'white_cutoff', 'detail', 'max_dark', 'tone_model'):  # dots view + preview
             self.v[k].trace_add('write', lambda *_: self._drawing_changed())
-        for k in ('stipples', 'start_at', 'end_at', 'line_style', 'pen_mm', 'smooth'):  # quick preview
+        for k in ('stipples', 'start_at', 'end_at', 'line_style', 'pen_mm', 'smooth',
+                  'skip_white'):                                         # quick preview
             self.v[k].trace_add('write', lambda *_: self._schedule_quick())
         for k in PLACEMENT_KEYS + ('area_y_max',):                      # board + quick preview
             self.v[k].trace_add('write', lambda *_: self.after_idle(self._paper_changed))
@@ -472,14 +473,18 @@ class App(tk.Tk):
             ttk.Label(f, text=lab).grid(row=12 + i, column=0, sticky='w', pady=2)
             ttk.Combobox(f, textvariable=self.v[key], values=list(LABELLED[key]), state='readonly',
                          width=24).grid(row=12 + i, column=1, columnspan=2, sticky='w')
+        ttk.Checkbutton(f, text='Skip white background (spiral, squiggle, Hilbert)',
+                        variable=self.v['skip_white']).grid(row=16, column=0, columnspan=3, sticky='w')
         ttk.Label(f, text='Flowing: smooth parallel runs, shortest line. Classic: like earlier\n'
                           'versions. Circles / Voronoi cells: a loop round every 4th dot.\n'
-                          'Spiral, Squiggle rows, Hilbert curve and Contour drawing do not\n'
-                          'use dots: Stipples sets their detail and Start / End at do not apply.\n'
+                          'Tree: branches out and back. Scribble: loops, bigger where dark.\n'
+                          'Spiral, Squiggle, Hilbert, Spiral of circles, Flow-field and Contour\n'
+                          'are patterns: Stipples sets their detail.\n'
                           'A fixed start or end makes the line a little longer.\n'
                           'Smooth curves rounds the corners: faster plots (light about 13 %,\n'
-                          'strong about 35 %) but 2x / 4x more G-code lines.',
-                  foreground='#777').grid(row=16, column=0, columnspan=3, sticky='w')
+                          'strong about 35 %) but 2x / 4x more G-code lines.\n'
+                          'More styles: drop a .py file into the styles folder.',
+                  foreground='#777').grid(row=17, column=0, columnspan=3, sticky='w')
 
     # ------------------------------------------------------------------ tab: paper & board
     def _tab_board(self, nb):

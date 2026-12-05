@@ -81,6 +81,7 @@ DEFAULTS: dict[str, Any] = {
     'line_style': 'flowing',
     'end_at': 'auto',
     'smooth': 'off',          # round the corners of the line: off / light / strong
+    'skip_white': True,       # spiral / squiggle / Hilbert: leave out white background
     # paper
     'paper': 'A4',
     'orientation': 'portrait',
@@ -946,7 +947,8 @@ def compute(gray, s, progress=_noop, cancel=None, quick=False, log=_noop, detail
         progress(0.5, 'Step 2 of 3 - drawing the line')
     path, jumps = style_registry.finish(*style.make(inputs))
     keys = ['stipples', 'generations', 'gamma', 'white_cutoff', 'detail', 'max_dark', 'start_at',
-            'end_at', 'line_style', 'tone_model'] + (['pen_mm'] if s['tone_model'] == 'ink' else [])
+            'end_at', 'line_style', 'tone_model'] + (['pen_mm'] if s['tone_model'] == 'ink' else []) \
+        + (['skip_white'] if style.kind == 'pattern' else [])
     return {'path_px': path, 'tone': point_tone(dens, path, n), 'jumps': jumps, 'W': W, 'H': H,
             'stipples': n, 'compute_settings': {k: s[k] for k in keys},
             'detail_map': detail_map is not None}

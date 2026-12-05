@@ -225,7 +225,7 @@ def _hilbert_index(pts, S):
     return d
 
 
-def contour_path(gray_px, dens, n, levels=8):
+def contour_path(gray_px, dens, n, levels=8, with_jumps=False):
     """Line drawing: the picture's edges (Canny) and contour lines of the tone (like a map),
     each simplified, then chained into one line by always going to the nearest unused end.
     gray_px: the picture as a uint8 array at the size of dens. The number of tone levels in
@@ -254,13 +254,36 @@ def contour_path(gray_px, dens, n, levels=8):
             polys.append((a, closed))
     if not polys:
         raise ValueError('No edges or tone lines found. Try a picture with more contrast.')
-    return _chain(polys)
+    path, joins = _chain(polys, with_joins=True)
+    return (path, long_joins(path, joins, spacing)) if with_jumps else path
 
 
-def _chain(polys):
+def skip_white(path, dens, spacing):
+    """Drop the parts of a pattern line that run over white background (no dots there, e.g. a
+    cut-out), and join what is left nearest-end first, so the pen does not trace the pattern
+    round empty paper. Returns (path, jumps); the path is unchanged when nothing is white."""
+    blur = gaussian_filter((dens > 0).astype(np.float32), sigma=max(1.0, spacing / 2))
+    ink = _sample(blur, path) > 0.02
+    if ink.all() or not ink.any():
+        return path, None
+    cuts = np.flatnonzero(np.diff(ink.astype(np.int8))) + 1
+    runs = [r for r, keep in zip(np.split(path, cuts), np.split(ink, cuts)) if keep[0] and len(r) >= 2]
+    if not runs:
+        return path, None
+    out, joins = _chain([(r, False) for r in runs], with_joins=True)
+    return out, long_joins(out, joins, spacing, 3.0)
+
+
+def long_joins(path, joins, spacing, factor=2.0):
+    """Jump flags: the joins between polylines that are longer than factor x spacing."""
+    return joins & (np.linalg.norm(np.diff(path, axis=0), axis=1) > factor * spacing)
+
+
+def _chain(polys, improve=True, with_joins=False):
     """One line through all polylines: from the current point go to the nearest end of an
     unused open polyline (entering from that end) or the nearest corner of an unused closed
-    one (going round from there)."""
+    one (going round from there). improve=True then shortens the joins with 2-opt.
+    with_joins=True also returns a bool per move: True for the moves between polylines."""
     owner, where, cand = [], [], []
     for i, (a, closed) in enumerate(polys):
         idx = range(len(a)) if closed else (0, len(a) - 1)
@@ -271,9 +294,9 @@ def _chain(polys):
     owner, where = np.array(owner), np.array(where)
     tree = cKDTree(np.array(cand))
     used = np.zeros(len(polys), bool)
-    out = []
+    seq = []                                  # (polyline, entry corner) in drawing order
+    here = polys[0][0][0]
     for _ in range(len(polys)):
-        here = out[-1] if out else polys[0][0][0]
         k = 8
         while True:
             _, hits = tree.query(here, min(k, len(cand)))
@@ -283,13 +306,112 @@ def _chain(polys):
                 break
             k *= 4
         h = free[0]
-        i, j = owner[h], where[h]
+        i, j = int(owner[h]), int(where[h])
         a, closed = polys[i]
         used[i] = True
+        seq.append((i, j))
+        here = a[j] if closed else (a[-1] if j == 0 else a[0])
+    if improve:
+        seq = _two_opt_chain(polys, seq)
+    out, join = [], []
+    for i, j in seq:
+        a, closed = polys[i]
+        if out:
+            join.append(len(out) - 1)            # the move from the previous polyline into this one
         if closed:
             ring = np.roll(a, -j, axis=0)
             out.extend(ring)
             out.append(ring[0])
         else:
             out.extend(a if j == 0 else a[::-1])
-    return np.array(out)
+    out = np.array(out)
+    if not with_joins:
+        return out
+    joins = np.zeros(max(len(out) - 1, 0), bool)
+    joins[join] = True
+    return out, joins
+
+
+def join_length(polys, seq):
+    """Total length of the moves between the polylines, in this order."""
+    total, prev = 0.0, None
+    for i, j in seq:
+        a, closed = polys[i]
+        entry = a[j]
+        if prev is not None:
+            total += float(np.linalg.norm(entry - prev))
+        prev = a[j] if closed else (a[-1] if j == 0 else a[0])
+    return total
+
+
+def _two_opt_chain(polys, seq, seconds=3.0, near=8):
+    """2-opt on the order of the polylines: reverse a run of them (each one then drawn the other
+    way) when that makes the two joins at its ends shorter. Candidates come from the nearest
+    polyline ends, so it stays fast for thousands of polylines. Closed loops keep their entry
+    corner (they start and end there either way)."""
+    import time
+    n = len(seq)
+    if n < 4:
+        return seq
+    deadline = time.time() + seconds
+    item = [i for i, _ in seq]
+    # entry / exit point of every polyline when drawn forward (flag False) or reversed (True)
+    ends = {}
+    for i, j in seq:
+        a, closed = polys[i]
+        if closed:
+            ends[i] = (a[j], a[j])
+        else:
+            ends[i] = (a[0], a[-1])
+    flip = {i: (not polys[i][1] and j != 0) for i, j in seq}
+
+    def A(i):
+        return ends[i][1] if flip[i] else ends[i][0]
+
+    def B(i):
+        return ends[i][0] if flip[i] else ends[i][1]
+
+    keys = list(ends)
+    pts = np.array([ends[i][0] for i in keys] + [ends[i][1] for i in keys])
+    who = keys + keys
+    tree = cKDTree(pts)
+    pos = {it: p for p, it in enumerate(item)}
+    d = np.linalg.norm
+    improved = True
+    while improved and time.time() < deadline:
+        improved = False
+        for p in range(1, n):
+            prev_exit = B(item[p - 1])
+            first_in = A(item[p])
+            base = d(prev_exit - first_in)
+            if base == 0:
+                continue
+            _, hits = tree.query(prev_exit, min(near, len(pts)))
+            for h in np.atleast_1d(hits):
+                q = pos[who[h]]
+                if q <= p:
+                    continue
+                last_out = B(item[q])
+                old = base
+                new = d(prev_exit - last_out)
+                if q + 1 < n:
+                    nxt = A(item[q + 1])
+                    old += d(last_out - nxt)
+                    new += d(first_in - nxt)
+                if new < old - 1e-9:
+                    seg = item[p:q + 1][::-1]
+                    item[p:q + 1] = seg
+                    for k, it in enumerate(seg, p):
+                        pos[it] = k
+                        if not polys[it][1]:
+                            flip[it] = not flip[it]
+                    improved = True
+                    break
+            if time.time() > deadline:
+                break
+    entry = dict(seq)
+    out = []
+    for it in item:
+        a, closed = polys[it]
+        out.append((it, entry[it] if closed else (len(a) - 1 if flip[it] else 0)))
+    return out

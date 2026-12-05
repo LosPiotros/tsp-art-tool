@@ -36,9 +36,20 @@ def _loops(shape_fn):
     return make
 
 
+def _pattern(fn):
+    """A pattern style that leaves out white background when 'skip_white' is on."""
+    def make(inp):
+        path = fn(inp)
+        if not inp.settings.get('skip_white', True):
+            return path, None
+        H, W = inp.shape
+        return line_styles.skip_white(path, inp.dens, math.sqrt(W * H / inp.n))
+    return make
+
+
 def _contour(inp):
-    path = line_styles.contour_path(inp.gray_px(), inp.dens, inp.n)
-    return path, inp.jump_mask(path)     # the joins between contours are its jumps
+    # the long joins between contours are its jumps
+    return line_styles.contour_path(inp.gray_px(), inp.dens, inp.n, with_jumps=True)
 
 
 for i, st in enumerate([
@@ -51,13 +62,13 @@ for i, st in enumerate([
     LineStyle('cells', 'Voronoi cells (stained glass)', 'loop', _loops(line_styles.cells_path),
               'The Voronoi cell of every dot, shrunk.'),
     LineStyle('spiral', 'Spiral', 'pattern',
-              lambda inp: (line_styles.spiral_path(inp.dens, pattern_spacing(inp)), None),
+              _pattern(lambda inp: line_styles.spiral_path(inp.dens, pattern_spacing(inp))),
               'One spiral from the centre, zig-zagging where the picture is dark.'),
     LineStyle('squiggle', 'Squiggle rows', 'pattern',
-              lambda inp: (line_styles.squiggle_path(inp.dens, pattern_spacing(inp)), None),
+              _pattern(lambda inp: line_styles.squiggle_path(inp.dens, pattern_spacing(inp))),
               'Back-and-forth rows, zig-zagging where the picture is dark.'),
     LineStyle('hilbert', 'Hilbert curve (maze look)', 'pattern',
-              lambda inp: (line_styles.hilbert_path(inp.dens, inp.n), None),
+              _pattern(lambda inp: line_styles.hilbert_path(inp.dens, inp.n)),
               'A Hilbert curve that gets finer where the picture is dark.'),
     LineStyle('contour', 'Contour drawing (sketch)', 'pattern', _contour,
               'Edges and tone contour lines, chained into one line.'),

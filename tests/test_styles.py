@@ -121,7 +121,9 @@ def test_detail_strokes_do_not_touch_the_cutout():
     from conftest import make_photo
     photo, _ = make_photo()
     box = (0.1, 0.08, 0.9, 0.95)
+    core.cv2.setRNGSeed(1)                 # GrabCut's start depends on OpenCV's random state
     a = core.compute_mask(photo, box, [])
+    core.cv2.setRNGSeed(1)
     b = core.compute_mask(photo, box, [('none', 0.1, [(0.5, 0.5)]), ('more', 0.1, [(0.2, 0.2)])])
     assert np.array_equal(a, b)
 
@@ -140,6 +142,59 @@ def test_find_faces_on_a_real_photo():
 def test_find_faces_runs(face):
     assert isinstance(core.find_faces(face.convert('RGB')), list)
     assert isinstance(core.face_detector_status(), str)
+
+
+# ----------------------------------------------------------------- 33 / 34
+def _strokes(n=600, seed=0):
+    rng = np.random.default_rng(seed)
+    polys = []
+    for k in range(n):
+        c, a = rng.random(2) * 1000, rng.random() * 6.28
+        t = np.linspace(-0.5, 0.5, 5)[:, None]
+        polys.append((c + t * 30 * np.array([np.cos(a), np.sin(a)]), False))
+    for k in range(40):
+        c, t = rng.random(2) * 1000, np.linspace(0, 6.28, 10, endpoint=False)
+        polys.append((c + 8 * np.c_[np.cos(t), np.sin(t)], True))
+    return polys
+
+
+def test_two_opt_joining_is_shorter_and_complete():
+    import line_styles as L
+    polys = _strokes()
+    a, ja = L._chain(polys, improve=False, with_joins=True)
+    b, jb = L._chain(polys, with_joins=True)
+    total = sum(len(p) + (1 if closed else 0) for p, closed in polys)
+    assert len(a) == len(b) == total
+    assert ja.sum() == jb.sum() == len(polys) - 1
+    da = np.linalg.norm(np.diff(a, axis=0), axis=1)[ja].sum()
+    db = np.linalg.norm(np.diff(b, axis=0), axis=1)[jb].sum()
+    assert db < 0.97 * da, (da, db)
+    # every stroke is drawn whole: its points appear in order (or reversed) in the line
+    pts = {tuple(np.round(p, 6)) for p in b}
+    assert all(tuple(np.round(q, 6)) in pts for p, _ in polys for q in p)
+
+
+@pytest.mark.parametrize('style', ['spiral', 'squiggle', 'hilbert'])
+def test_skip_white_leaves_out_the_background(face, settings, style):
+    s = {**settings, 'line_style': style, 'stipples': 3000}
+    on = core.place(core.compute(face, s), s)['info']['line_length_m']
+    off = core.place(core.compute(face, {**s, 'skip_white': False}), s)['info']['line_length_m']
+    assert on < 0.95 * off
+
+
+def test_skip_white_changes_nothing_without_white(settings):
+    from PIL import Image
+    grey = Image.new('L', (300, 300), 140)
+    s = {**settings, 'line_style': 'spiral', 'stipples': 2000}
+    a = core.compute(grey, s)['path_px']
+    b = core.compute(grey, {**s, 'skip_white': False})['path_px']
+    assert np.array_equal(a, b)
+
+
+def test_contour_jumps_are_only_long_joins(face, settings):
+    s = {**settings, 'line_style': 'contour', 'stipples': 3000}
+    comp = core.compute(face, s)
+    assert comp['jumps'].sum() < 40
 
 
 def test_jump_mask_with_repeated_points():
