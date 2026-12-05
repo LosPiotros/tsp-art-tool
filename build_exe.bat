@@ -1,5 +1,6 @@
 @echo off
-rem Builds TSPArt.exe from tsp_gui.py + tsp_core.py (run this on your Windows PC).
+rem Builds TSPArt.exe from tsp_gui.py and the modules next to it (run this on your Windows PC).
+rem The line styles (styles\) and the face model (models\) go inside the .exe.
 cd /d "%~dp0"
 echo Installing the packages needed to build ...
 python -m pip install --upgrade numpy scipy pillow opencv-python pyinstaller
@@ -10,6 +11,7 @@ rem rembg (optional AI cut-out) and the test tools are left out on purpose: the 
 rem small and builds the same whether or not they are installed.
 python -m PyInstaller --noconfirm --onefile --windowed --name TSPArt ^
   --exclude-module rembg --exclude-module onnxruntime --exclude-module pytest ^
+  --collect-submodules styles --add-data "models;models" ^
   tsp_gui.py
 if errorlevel 1 goto failed
 echo.

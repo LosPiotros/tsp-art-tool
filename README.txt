@@ -5,7 +5,12 @@ Files (keep them in the same folder):
   tsp_gui.py      the window - start this one
   tsp_core.py     the engine (also works on its own from the command line)
   line_styles.py  spiral, squiggle rows, Hilbert curve, contour drawing, circles, cells
-  history.py      undo / redo
+  style_registry.py, styles\   the line styles; drop a new style file into styles\
+  machine.py      the plotter's geometry and firmware drawing area
+  history.py      undo / redo and the History tab
+  gallery.py      the Gallery tab (past drawings and their settings)
+  cncjs.py        the plotter link: send to the share, follow the plot, GRBL $$ check
+  models\         the face finder for "Face-aware detail"
   project_file.py .tspart project files
   plot_sim.py     the Plot simulator view
   build_exe.bat   builds TSPArt.exe so you can start it with a double-click
@@ -91,6 +96,23 @@ drag the timeline, choose the speed, or type a G-code line number (e.g. where
 a plot stopped) and press Go to see where the pen was.
 
 Presets (top right): pick one, or set things up and "Save as preset...".
+
+Variants view: pick Line styles, Contrast or Corner rounding and press "Make
+variants" to see quick previews side by side. Click one to use it.
+
+Before / after view: the picture next to the drawing at the real pen width;
+drag the divider. History tab: every change, click one to go back to it.
+Gallery tab: every Generate is kept with its settings; "Use these settings"
+brings them back, "Open picture too" also reopens the picture and its edits
+(make the cut-out again if you used one).
+
+Plotter (Output tab): "Send to plotter..." copies the G-code to the plotter
+folder (\\polargraph\gcode) after showing a thumbnail; the file appears there
+whole or not at all. With the CNCjs secret pasted in (the "secret" line of
+~/.cncrc on the Pi), "Check GRBL $$" compares $28, $29, $120, $11 and the max
+speed with what GRBL reports, and "Follow the plotter" shows in the Plot
+simulator how far the real plot is. All of this only reads from CNCjs; it
+never sends anything to the Uno.
 
 What you get
 ------------

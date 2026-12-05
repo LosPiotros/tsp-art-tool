@@ -7,7 +7,12 @@ Read this first.
 |---|---|
 | `tsp_core.py` | Engine, no GUI. Also a CLI for already-prepared images. |
 | `line_styles.py` | Line styles that are not a plain TSP path: spiral, squiggle rows, Hilbert curve, contour drawing, circles and Voronoi cells. No GUI. |
-| `history.py` | Undo/redo stack (`History`) and `Ref` (compare a mask by identity). No GUI. |
+| `history.py` | Undo/redo stack (`History`) and `Ref` (compare a mask by identity). Labels, `timeline()` and `jump()` for the History tab. No GUI. |
+| `style_registry.py`, `styles/` | Line-style plugins: `LineStyle(key, label, kind, make)`; every `styles/*.py` not starting with `_` is imported and calls `register()`. `styles.BUNDLED` lists them for the frozen exe (built with `--collect-submodules styles`). Kinds: `tsp` (dots → path), `loop`, `pattern` (no dots; `skip_white` leaves out white background). |
+| `machine.py` | `MachineConfig`: `$28`, `$29`, firmware drawing area, steep zone, accel, junction; `parse_grbl_settings`, `grbl_differences` ($$ vs the tool). No GUI. |
+| `models/` | YuNet face model (OpenCV `FaceDetectorYN`) for face-aware detail; packed into the exe. |
+| `gallery.py` | Gallery of past drawings: `~/.tsp_gui_gallery/<time>_<name>/` with `thumb.png` + `entry.json` (form fields, picture edits, result info), written atomically, pruned to 300. No GUI. |
+| `cncjs.py` | Plotter link. Read-only CNCjs web API (`GET /api/controllers`, HS256 token from the `~/.cncrc` secret in an `Authorization` header): sender progress and the `$$` values CNCjs read at connect. Never writes to the serial port or opens a port (that resets the Uno). Atomic copy to the share + thumbnail in hidden `.thumbs/`. Connection details in `~/.tsp_gui_cncjs.json`, never in the form fields. No GUI. |
 | `project_file.py` | Save/open a `.tspart` project (zip: settings, picture edits, original picture, mask, computed line). No GUI. |
 | `plot_sim.py` | The "Plot simulator" view (tkinter widget, main thread only). |
 | `tsp_gui.py` | tkinter window. Imports `tsp_core as core`. All heavy work in worker threads. |
@@ -60,10 +65,18 @@ can be a little faster than the estimate in places and slower elsewhere (serial 
 ## GUI (tsp_gui)
 - Top bar: Open picture, Open/Save project (.tspart), Undo/Redo (also Ctrl+Z, Ctrl+Y,
   Ctrl+Shift+Z), presets.
-- Tabs: Picture (mouse tools crop/box/keep/remove, cut-out, tone sliders), Drawing, Paper & board, Output.
-- Views: Picture editor, What the dots see (`density_view`), Quick preview (debounced 700 ms,
-  stale jobs dropped by job id, long jumps in red), Result (long jumps in red), Board placement
-  diagram, Plot simulator (replay with timeline, speed, "go to G-code line").
+- Tabs: Picture (mouse tools crop/box/keep/remove, more/less/no detail brushes, face-aware
+  detail, cut-out, tone sliders), Drawing, Paper & board, Output (folders; Plotter: share,
+  CNCjs address and secret, Send, Check GRBL $$, Follow), History, Gallery.
+- Views: Picture editor, What the dots see (`density_view`), Quick preview (a draft at 80 ms
+  while sliders move, then the quick one at 700 ms; stale jobs dropped by job id, long jumps
+  in red), Variants (`core.variants` + `core.quick_image` on up to 6 threads; click = use it),
+  Result (long jumps in red), Before / after (`render_true` at real pen width, drag divider),
+  Board placement diagram, Plot simulator (replay, "go to G-code line", `follow()` for the
+  real plotter).
+- Multi-core: `_lloyd`'s nearest-dot search already uses every core (`workers=-1`, ~80% of
+  Generate); variants run on threads (6 styles: 3.2 s one by one, 2.0 s threaded; a fresh
+  process pool was slower, 4.4 s).
 - Undo: every form field and tone slider has a trace that calls `_checkpoint`; picture edits
   (mouse up, turn, clear strokes, reset crop, new cut-out) call it too. After 600 ms of quiet
   the state (`_state`: fields, picture edits, mask by identity) is recorded if it changed.
