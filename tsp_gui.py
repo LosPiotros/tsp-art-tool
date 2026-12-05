@@ -24,6 +24,7 @@ import plot_sim
 import project_file
 import tsp_core as core
 from history import History, Ref
+from machine import MachineConfig
 
 HOME = os.path.expanduser('~')
 CONFIG = os.path.join(HOME, '.tsp_gui_settings.json')
@@ -112,30 +113,52 @@ def write_json(path, data):
         json.dump(data, f, indent=1, ensure_ascii=False)
 
 
+def read_bytes(path):
+    with open(path, 'rb') as f:
+        return f.read()
+
+
+CONFIG_PROBLEM = ''     # why the remembered settings could not be read ('' = fine)
+
+
 def saved_settings():
-    """DEFAULTS, updated with the settings remembered by the last Generate."""
+    """DEFAULTS, updated with the settings remembered by the last Generate. A damaged file
+    gives the defaults and sets CONFIG_PROBLEM, so the window can say so (the G-code folder
+    may then not be the plotter share)."""
+    global CONFIG_PROBLEM
     s = dict(core.DEFAULTS)
     try:
         s.update({k: v for k, v in with_one_speed(read_json(CONFIG)).items() if k in core.DEFAULTS})
-    except Exception:
+    except FileNotFoundError:
         pass
+    except Exception as e:
+        CONFIG_PROBLEM = (f'Could not read the remembered settings ({e}), so the defaults are '
+                          'used. Check the folders in the Output tab.')
     return s
 
 
 def save_settings(s):
-    """Remember the settings for the next start (best effort)."""
+    """Remember the settings for the next start. Returns '' or why it failed."""
     try:
         write_json(CONFIG, s)
-    except Exception:
-        pass
+        return ''
+    except Exception as e:
+        return f'Settings not remembered for next time: {e}'
 
 
 def read_user_presets():
-    """The presets the user saved ({} when there is no readable file)."""
+    """The presets the user saved ({} when there is no file yet). Raises ValueError when the
+    file exists but cannot be read, so it is never overwritten by mistake."""
     try:
-        return read_json(PRESETS)
-    except Exception:
+        user = read_json(PRESETS)
+    except FileNotFoundError:
         return {}
+    except Exception as e:
+        raise ValueError(f'Your presets file could not be read ({e}). It was left as it is: '
+                         f'{PRESETS}') from e
+    if not isinstance(user, dict):
+        raise ValueError(f'Your presets file is not a list of presets. It was left as it is: {PRESETS}')
+    return user
 
 
 def write_user_presets(user):
@@ -202,6 +225,7 @@ class App(tk.Tk):
         self.quick = None
         self.quick_job = 0
         self.quick_after = None
+        self.quick_cancel = None     # threading.Event of the running quick preview
         self._imgs = {}
         self._drag = None
         self._disp = None
@@ -227,6 +251,8 @@ class App(tk.Tk):
         for seq in ('<Control-y>', '<Control-Y>', '<Control-Shift-Z>', '<Control-Shift-z>'):
             self.bind_all(seq, lambda e: self._redo())
         self.after(POLL_MS, self._poll)
+        if CONFIG_PROBLEM:
+            self.status.configure(text=CONFIG_PROBLEM)
         last = self.v['image'].get()
         if last and os.path.isfile(last):
             self.after(300, lambda: self._open_picture(last))
@@ -268,13 +294,16 @@ class App(tk.Tk):
 
         run = ttk.Frame(left)
         run.pack(fill='x', pady=(6, 0))
-        self.go_btn = ttk.Button(run, text='Generate', command=self._start)
+        ttk.Style(self).configure('Accent.TButton', font=BOLD, foreground='#0b4a8b', padding=(6, 6))
+        self.go_btn = ttk.Button(run, text='Generate', command=self._start, style='Accent.TButton')
         self.go_btn.pack(side='left', fill='x', expand=True)
         self.stop_btn = ttk.Button(run, text='Cancel', command=self.cancel.set, state='disabled')
         self.stop_btn.pack(side='left', padx=(6, 0))
         self.reexp_btn = ttk.Button(left, text='Re-export with the current paper / placement / machine',
                                     command=self._reexport, state='disabled')
         self.reexp_btn.pack(fill='x', pady=(4, 0))
+        self.safe_lbl = ttk.Label(left, text='', font=BOLD, wraplength=390)
+        self.safe_lbl.pack(fill='x', pady=(4, 0))
         self.bar = ttk.Progressbar(left, maximum=BAR_MAX)
         self.bar.pack(fill='x', pady=(6, 2))
         self.status = ttk.Label(left, text='Open a picture to start', wraplength=390)
@@ -602,8 +631,8 @@ class App(tk.Tk):
         presets = {k: dict(v) for k, v in BUILTIN_PRESETS.items()}
         try:
             presets.update(read_user_presets())
-        except Exception:   # a hand-edited file that is not a dict
-            pass
+        except ValueError as e:
+            self.status.configure(text=str(e))
         return presets
 
     def _refresh_presets(self):
@@ -630,7 +659,11 @@ class App(tk.Tk):
                                       parent=self)
         if not name:
             return
-        user = read_user_presets()
+        try:
+            user = read_user_presets()
+        except ValueError as e:
+            messagebox.showerror('Save preset', str(e))
+            return
         user[name] = {k: s[k] for k in PRESET_KEYS}
         write_user_presets(user)
         self._refresh_presets()
@@ -639,7 +672,11 @@ class App(tk.Tk):
 
     def _preset_delete(self):
         name = self.preset_cb.get()
-        user = read_user_presets()
+        try:
+            user = read_user_presets()
+        except ValueError as e:
+            messagebox.showerror('Delete preset', str(e))
+            return
         if name not in user:
             messagebox.showinfo('Delete preset', 'Only presets you saved yourself can be deleted.')
             return
@@ -888,7 +925,8 @@ class App(tk.Tk):
             return
         try:
             img = core.density_view(self.prepared_small, self._settings(), detail_map=self.detail_small)
-        except Exception:
+        except Exception as e:
+            self._show(self.cv_dots, None, 'dots', f'No dots view: {e}')
             return
         self._show(self.cv_dots, img, 'dots', 'Black = most dots, white = no dots')
 
@@ -907,16 +945,21 @@ class App(tk.Tk):
             return
         self.quick_job += 1
         job, gray, dmap = self.quick_job, self.prepared_small, self.detail_small
+        if self.quick_cancel is not None:
+            self.quick_cancel.set()                   # the older preview is out of date: stop it
+        stop = self.quick_cancel = threading.Event()
 
         def work():
             try:
-                comp = core.compute(gray, s, quick=True, detail_map=dmap)
+                comp = core.compute(gray, s, cancel=stop, quick=True, detail_map=dmap)
                 pl = core.place(comp, s)
                 pw, ph = pl['paper']
                 img = core.render(pl['P_paper'], pw, ph, s['pen_mm'], px_per_mm=4,
                                   tone_from=(s['stipples'], comp['stipples']))
                 img = core.mark_jumps(img, pl['jump_segments'], 4, s['pen_mm'])
                 self.q.put(('quick', (job, img, comp['stipples'])))
+            except core.Cancelled:
+                pass
             except Exception as e:
                 self.q.put(('quick', (job, None, str(e))))
         threading.Thread(target=work, daemon=True).start()
@@ -956,8 +999,8 @@ class App(tk.Tk):
         s = self._checked_settings()
         if s is None:
             return
-        save_settings(s)
-        prep, mask, photo = self._prep_snapshot(), self.mask, self.photo_full
+        self.save_problem = save_settings(s)
+        prep, mask, photo =self._prep_snapshot(), self.mask, self.photo_full
         self.cancel.clear()
         self._set_busy(self.go_btn, self.reexp_btn)
         self.stop_btn.configure(state='normal')
@@ -1103,7 +1146,8 @@ class App(tk.Tk):
         if reexport:
             self.status.configure(text='Re-exported with the current paper, placement and machine settings')
         else:
-            self.status.configure(text=f'Done in {nice_time(time.time() - self.t_start)}')
+            self.status.configure(text=f'Done in {nice_time(time.time() - self.t_start)}'
+                                  + (f'. {self.save_problem}' if getattr(self, 'save_problem', '') else ''))
             self.eta.configure(text='100 %')
             self._notify_done()
         self._info(result_report(r, s, changed))
@@ -1120,7 +1164,8 @@ class App(tk.Tk):
     def _suggest(self):
         try:
             s = self._settings()
-        except ValueError:
+        except ValueError as e:
+            self.status.configure(text=f'Suggest: {e}')
             return
         aspect = (self.prepared_small.width / self.prepared_small.height) if self.prepared_small else 1.0
         n = core.suggest_stipples(s, aspect)
@@ -1234,7 +1279,7 @@ class App(tk.Tk):
             messagebox.showerror('Open project', str(e))
             return
         pic = d['picture_path']
-        if not os.path.isfile(pic) or open(pic, 'rb').read() != d['picture']:
+        if not os.path.isfile(pic) or read_bytes(pic) != d['picture']:
             # the picture moved or changed: use the copy saved in the project, next to it
             pic = os.path.splitext(path)[0] + '_picture' + os.path.splitext(d['picture_name'])[1]
             with open(pic, 'wb') as f:
@@ -1261,6 +1306,22 @@ class App(tk.Tk):
                                                         if self.comp is not None else ''))
 
     # ================================================================== board diagram
+    def _set_safe_label(self, paper_inside, s):
+        """The always-visible plot safety line under Generate: the paper placement now, and the
+        exported line when there is one."""
+        if self.result is not None:
+            errors = self.result['info']['area_errors']
+            if errors:
+                self.safe_lbl.configure(text='NOT SAFE: the last export leaves the drawing area '
+                                             '(no G-code written).', foreground=ERR_COLOUR)
+                return
+        if paper_inside:
+            self.safe_lbl.configure(text='Safe to plot: the paper is inside the firmware drawing area.',
+                                    foreground=OK_COLOUR)
+        else:
+            self.safe_lbl.configure(text='Paper sticks out of the drawing area: a line near its edge '
+                                         'would be refused. Move or shrink it.', foreground=WARN_COLOUR)
+
     def _draw_board(self):
         """To-scale sketch in machine coordinates (0,0 = left motor): motors, firmware drawing
         area, paper, home and, after Generate, the exported line."""
@@ -1270,11 +1331,14 @@ class App(tk.Tk):
         try:
             s = self._settings()
             pw, ph = core.paper_size(s)
-            m28, m29 = s['m28'], s['m29']
-            if m28 <= 2 * s['area_x_margin'] or m29 <= 0:
-                raise ValueError
-        except Exception:
-            c.create_text(cw / 2, ch / 2, text='Check the number fields', fill=ERR_COLOUR)
+            mc = MachineConfig.from_settings(s)
+            if mc.problems():
+                raise ValueError(mc.problems()[0])
+            m28, m29 = mc.m28, mc.m29
+        except Exception as e:
+            c.create_text(cw / 2, ch / 2, text=f'Check the number fields\n{e}', fill=ERR_COLOUR,
+                          justify='center')
+            self.safe_lbl.configure(text=f'Cannot check plot safety: {e}', foreground=ERR_COLOUR)
             return
         px0 = s['paper_center_x'] - pw / 2 + m28 / 2      # paper top-left corner
         py0 = s['paper_top_y'] + m29
@@ -1285,7 +1349,7 @@ class App(tk.Tk):
         def P(x, y):     # machine mm -> canvas px
             return ox + x * k, oy + y * k
 
-        x_lo, x_hi = s['area_x_margin'], m28 - s['area_x_margin']
+        x_lo, x_hi = mc.x_range
         ymax = s['area_y_max']
         c.create_rectangle(*P(x_lo, s['area_y_min']), *P(x_hi, ymax), fill='#ffffff', outline='#9a9a9a',
                            dash=(4, 3))
@@ -1297,8 +1361,8 @@ class App(tk.Tk):
         for mx in (0, m28):     # the motors
             x, y = P(mx, 0)
             c.create_rectangle(x - 7, y - 7, x + 7, y + 7, fill='#444', outline='')
-        inside = (px0 >= x_lo and px0 + pw <= x_hi and py0 >= s['area_y_min']
-                  and py0 + ph <= s['area_y_max'])
+        inside = mc.inside(px0, py0, px0 + pw, py0 + ph)
+        self._set_safe_label(inside, s)
         col = OK_COLOUR if inside else ERR_COLOUR
         c.create_rectangle(*P(px0, py0), *P(px0 + pw, py0 + ph), fill='#ffffff', outline=col, width=2)
         c.create_text(*P(px0 + pw / 2, py0 + ph + 4), anchor='n', text=f'paper {pw:.0f} x {ph:.0f} mm',

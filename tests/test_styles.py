@@ -126,6 +126,17 @@ def test_detail_strokes_do_not_touch_the_cutout():
     assert np.array_equal(a, b)
 
 
+def test_find_faces_on_a_real_photo():
+    data = pytest.importorskip('skimage.data')
+    if core.face_detector_status():
+        pytest.skip(core.face_detector_status())
+    from PIL import Image
+    faces = core.find_faces(Image.fromarray(data.astronaut()).convert('RGB'))
+    assert len(faces) == 1
+    x0, y0, x1, y1 = faces[0]
+    assert 0.3 < (x0 + x1) / 2 < 0.55 and 0.15 < (y0 + y1) / 2 < 0.3     # her face, top left of centre
+
+
 def test_find_faces_runs(face):
     assert isinstance(core.find_faces(face.convert('RGB')), list)
     assert isinstance(core.face_detector_status(), str)

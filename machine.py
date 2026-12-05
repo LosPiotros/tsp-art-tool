@@ -1,0 +1,118 @@
+"""machine.py - the polargraph's geometry and firmware limits in one place.
+
+MachineConfig is read from the tool's settings (from_settings), checked (problems), and used
+to convert G-code coordinates to machine coordinates and check the firmware drawing area.
+from_grbl() reads the answer to GRBL's $$ command, for the settings sync with CNCjs.
+
+Machine coordinates: (0, 0) is the left motor, X to the right, Y down, in mm.
+G-code (work) coordinates: X = 0 is the middle between the motors, Y = 0 is home ($29).
+"""
+import re
+from dataclasses import dataclass, fields, replace
+
+import numpy as np
+
+# setting key -> GRBL $ number (grbl-polargraph 0.9j)
+GRBL_KEYS = {'m28': 28, 'm29': 29, 'accel': 120, 'jdev': 11}
+GRBL_MAX_FEED = 110          # $110 / $111: max rate mm/min (the plot speed must stay below it)
+
+
+@dataclass(frozen=True)
+class MachineConfig:
+    m28: float = 645.0           # $28 motor spacing
+    m29: float = 174.4           # $29 home distance below the motors
+    area_x_margin: float = 60.0  # firmware: X allowed from this to m28 - this
+    area_y_min: float = 80.0     # firmware Y_MIN
+    area_y_max: float = 500.0    # firmware Y_MAX
+    tension_y: float = 150.0     # above this the belts get very steep
+    accel: float = 100.0         # $120 / $121
+    jdev: float = 0.010          # $11
+
+    @classmethod
+    def from_settings(cls, s):
+        names = {f.name for f in fields(cls)}
+        return cls(**{k: float(v) for k, v in s.items() if k in names})
+
+    def to_settings(self):
+        return {f.name: getattr(self, f.name) for f in fields(self)}
+
+    def problems(self):
+        """Plain-language problems (empty list = fine)."""
+        out = []
+        if self.m28 <= 2 * self.area_x_margin:
+            out.append(f'$28 (motor spacing) must be more than twice the area X margin '
+                       f'({2 * self.area_x_margin:.0f} mm).')
+        if self.m29 <= 0:
+            out.append('$29 (home below the motors) must be more than 0.')
+        if self.area_y_max <= self.area_y_min:
+            out.append('The area bottom (machine Y) must be below the top limit.')
+        if self.accel <= 0 or self.jdev <= 0:
+            out.append('Acceleration and junction deviation must be above 0.')
+        return out
+
+    @property
+    def x_range(self):
+        """Machine X the firmware allows: (low, high)."""
+        return self.area_x_margin, self.m28 - self.area_x_margin
+
+    @property
+    def home(self):
+        return self.m28 / 2, self.m29
+
+    def work_to_machine(self, P):
+        return np.asarray(P, float) + [self.m28 / 2, self.m29]
+
+    def inside(self, x0, y0, x1, y1):
+        """True when the machine-coordinate box is inside the firmware drawing area."""
+        lo, hi = self.x_range
+        return x0 >= lo and x1 <= hi and y0 >= self.area_y_min and y1 <= self.area_y_max
+
+    def check_area(self, P_work):
+        """Compare every point with the firmware's drawing area. Returns (errors, warnings)."""
+        M = self.work_to_machine(P_work)
+        x_lo, x_hi = self.x_range
+        errors, warns = [], []
+        refused = 'The firmware refuses these moves with error:33.'
+        nx = int(((M[:, 0] < x_lo) | (M[:, 0] > x_hi)).sum())
+        ny = int((M[:, 1] < self.area_y_min).sum())
+        nb = int((M[:, 1] > self.area_y_max).sum())
+        if nx:
+            errors.append(f'{nx} points are outside the firmware X area ({x_lo:.0f}-{x_hi:.0f} mm '
+                          'machine X). ' + refused)
+        if ny:
+            errors.append(f'{ny} points are above the firmware limit (machine Y < '
+                          f'{self.area_y_min:.0f} mm). ' + refused)
+        if nb:
+            errors.append(f'{nb} points are below the firmware limit (machine Y > '
+                          f'{self.area_y_max:.0f} mm). ' + refused)
+        nt = int((M[:, 1] < self.tension_y).sum())
+        if nt and not ny:
+            warns.append(f'{nt} points are in the steep-belt zone near the top (machine Y < '
+                         f'{self.tension_y:.0f} mm). Motors may skip steps there.')
+        return errors, warns
+
+    def with_grbl(self, values):
+        """A copy with the values read from GRBL ($ number -> value) filled in."""
+        upd = {k: values[n] for k, n in GRBL_KEYS.items() if n in values}
+        return replace(self, **upd)
+
+
+def parse_grbl_settings(text):
+    """GRBL's answer to $$ ('$28=645.000 (comment)' lines) -> {number: value}."""
+    out = {}
+    for m in re.finditer(r'^\$(\d+)=(-?[\d.]+)', text, re.M):
+        out[int(m.group(1))] = float(m.group(2))
+    return out
+
+
+def grbl_differences(values, s):
+    """[(label, tool value, GRBL value)] where the tool's settings differ from GRBL's $$."""
+    diffs = []
+    for key, n in GRBL_KEYS.items():
+        if n in values and abs(float(s[key]) - values[n]) > 1e-6:
+            diffs.append((f'${n} ({key})', float(s[key]), values[n]))
+    for n in (GRBL_MAX_FEED, GRBL_MAX_FEED + 1):
+        if n in values and max(float(s['feed']), float(s['feed_dark'])) > values[n]:
+            diffs.append((f'${n} max speed is below the plot speed', max(float(s['feed']),
+                                                                         float(s['feed_dark'])), values[n]))
+    return diffs

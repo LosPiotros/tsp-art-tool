@@ -24,6 +24,7 @@ from PIL import Image, ImageDraw, ImageOps
 
 import line_styles
 import style_registry
+from machine import MachineConfig
 from scipy.ndimage import gaussian_filter
 from scipy.spatial import cKDTree
 
@@ -146,7 +147,7 @@ def rembg_available():
     try:
         import rembg  # noqa: F401
         return True
-    except BaseException:   # a broken install can raise SystemExit, which is not an Exception
+    except (Exception, SystemExit):   # a broken install can raise SystemExit; Ctrl+C still stops
         return False
 
 
@@ -212,11 +213,11 @@ def _tidy_mask(fg):
     keep[1:] = stats[1:, cv2.CC_STAT_AREA] >= 0.003 * w * h
     fg = np.where(keep[labels], 255, 0).astype(np.uint8)
     n, labels, stats, _ = cv2.connectedComponentsWithStats(255 - fg)
-    for i in range(1, n):
-        x, y, bw, bh, area = stats[i]
-        touches_border = x == 0 or y == 0 or x + bw >= w or y + bh >= h
-        if not touches_border and area < 0.002 * w * h:
-            fg[labels == i] = 255
+    x, y, bw, bh, area = stats.T
+    touches_border = (x == 0) | (y == 0) | (x + bw >= w) | (y + bh >= h)
+    fill = ~touches_border & (area < 0.002 * w * h)
+    fill[0] = False                                  # label 0 is the subject itself
+    fg[fill[labels]] = 255                           # one lookup instead of a pass per hole
     return fg
 
 
@@ -853,7 +854,7 @@ def paper_to_work(P, s):
 
 
 def work_to_machine(P, s):
-    return P + [float(s['m28']) / 2, float(s['m29'])]
+    return MachineConfig.from_settings(s).work_to_machine(P)
 
 
 def suggest_stipples(s, aspect):
@@ -870,29 +871,7 @@ def suggest_stipples(s, aspect):
 
 def check_area(P_work, s):
     """Compare every point with the firmware's drawing area. Returns (errors, warnings)."""
-    M = work_to_machine(P_work, s)
-    x_lo = float(s['area_x_margin'])
-    x_hi = float(s['m28']) - x_lo
-    y_min = float(s['area_y_min'])
-    y_max = float(s['area_y_max'])
-    y_tension = float(s['tension_y'])
-    errors, warns = [], []
-    refused = 'The firmware refuses these moves with error:33.'
-    nx = int(((M[:, 0] < x_lo) | (M[:, 0] > x_hi)).sum())
-    ny = int((M[:, 1] < y_min).sum())
-    nb = int((M[:, 1] > y_max).sum())
-    if nx:
-        errors.append(f'{nx} points are outside the firmware X area ({x_lo:.0f}-{x_hi:.0f} mm machine X). '
-                      + refused)
-    if ny:
-        errors.append(f'{ny} points are above the firmware limit (machine Y < {y_min:.0f} mm). ' + refused)
-    if nb:
-        errors.append(f'{nb} points are below the firmware limit (machine Y > {y_max:.0f} mm). ' + refused)
-    nt = int((M[:, 1] < y_tension).sum())
-    if nt and not ny:
-        warns.append(f'{nt} points are in the steep-belt zone near the top (machine Y < '
-                     f'{y_tension:.0f} mm). Motors may skip steps there.')
-    return errors, warns
+    return MachineConfig.from_settings(s).check_area(P_work)
 
 
 def _endpoint(pts, where, W, H, s):
@@ -1023,18 +1002,25 @@ def mark_jumps(img, segments, px_per_mm, pen_mm=0.1):
     return out
 
 
-def gcode_lines(P_work, s, feeds=None):
-    """Same format as the vpype no_lift / no_lift_pause profiles, without comments
-    (keeps GRBL 0.9j happy). feeds: optional F per point (speed by area); a line gets an F
-    word only where the speed changes."""
+def _gcode_start(P_work, s, feeds=None):
+    """The points the G-code draws (rounded to 0.01 mm, repeats dropped), their feeds, which
+    input points were kept, and the header lines. Shared by gcode_lines and
+    gcode_line_numbers so the plot simulator's line numbers always match the file."""
     R = np.round(P_work, 2)
     keep = np.r_[True, np.any(np.diff(R, axis=0) != 0, axis=1)]
     R = R[keep]
     F = None if feeds is None else np.asarray(feeds)[keep]
-    out = ['G21', 'G90', f'G1 F{float(s["feed"] if F is None else F[0]):.0f}']
-    x0, y0 = R[0]
-    if s['pause_before']:
-        out += [f'G0 X{x0:.2f} Y{y0:.2f}', 'M0']
+    head = ['G21', 'G90', f'G1 F{float(s["feed"] if F is None else F[0]):.0f}']
+    if s.get('pause_before', DEFAULTS['pause_before']):
+        head += [f'G0 X{R[0, 0]:.2f} Y{R[0, 1]:.2f}', 'M0']
+    return R, F, keep, head
+
+
+def gcode_lines(P_work, s, feeds=None):
+    """Same format as the vpype no_lift / no_lift_pause profiles, without comments
+    (keeps GRBL 0.9j happy). feeds: optional F per point (speed by area); a line gets an F
+    word only where the speed changes."""
+    R, F, keep, out = _gcode_start(P_work, s, feeds)
     if F is None:
         out += [f'G1 X{x:.2f} Y{y:.2f}' for x, y in R]
     else:
@@ -1054,10 +1040,8 @@ def gcode_lines(P_work, s, feeds=None):
 def gcode_line_numbers(P_work, s):
     """For each point of the line, the number (from 1) of the G-code line that draws it, as
     gcode_lines writes the file (points that round to the previous one share its line)."""
-    R = np.round(P_work, 2)
-    keep = np.r_[True, np.any(np.diff(R, axis=0) != 0, axis=1)]
-    first = 4 + (2 if s['pause_before'] else 0)                # G21, G90, G1 F, [G0, M0]
-    return first + np.cumsum(keep) - 1
+    _, _, keep, head = _gcode_start(P_work, s)
+    return len(head) + np.cumsum(keep)
 
 
 def write_text_atomic(path, text):
@@ -1174,14 +1158,11 @@ def check_settings(s):
         problems.append('White cutoff must be from 0 to just below 1.')
     if not 0 < s['max_dark'] <= 1:
         problems.append('Darkness limit must be above 0 and at most 1.')
-    if s['feed'] <= 0 or s['feed_dark'] <= 0 or s['accel'] <= 0 or s['jdev'] <= 0:
-        problems.append('Feeds, acceleration and junction deviation must be above 0.')
+    if s['feed'] <= 0 or s['feed_dark'] <= 0:
+        problems.append('Feeds must be above 0.')
     if s['tone_model'] not in TONE_LABELS.values():
         problems.append('Tone curve must be gamma or ink.')
-    if s['m28'] <= 2 * s['area_x_margin'] or s['m29'] <= 0:
-        problems.append('$28 must be more than 120 and $29 more than 0.')
-    if s['area_y_max'] <= s['area_y_min']:
-        problems.append('The area bottom (machine Y) must be below the top limit.')
+    problems += MachineConfig.from_settings(s).problems()
     if s['smooth'] not in SMOOTH_LABELS.values():
         problems.append('Smooth curves must be off, light or strong.')
     if s['line_style'] not in LINE_STYLES:

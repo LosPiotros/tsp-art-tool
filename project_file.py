@@ -26,6 +26,18 @@ def save_project(path, fields, prep, picture_path, mask=None, comp=None, comp_pr
                         'compute_settings': comp['compute_settings'],
                         'prep': _jsonable(comp_prep) if comp_prep is not None else None}
     tmp = path + '.part'
+    try:
+        _write_zip(tmp, meta, picture_path, mask, comp)
+        os.replace(tmp, path)          # never leave a half-written project behind
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _write_zip(tmp, meta, picture_path, mask, comp):
     with zipfile.ZipFile(tmp, 'w', zipfile.ZIP_DEFLATED) as z:
         z.writestr('project.json', json.dumps(meta, indent=1))
         z.write(picture_path, 'picture' + os.path.splitext(picture_path)[1].lower())
@@ -39,7 +51,6 @@ def save_project(path, fields, prep, picture_path, mask=None, comp=None, comp_pr
                     arrays[k] = comp[k]
             np.savez_compressed(buf, **arrays)
             z.writestr('line.npz', buf.getvalue())
-    os.replace(tmp, path)          # never leave a half-written project behind
 
 
 def load_project(path):
@@ -50,7 +61,9 @@ def load_project(path):
         if meta.get('version', 0) > VERSION:
             raise ValueError('This project was saved by a newer version of the tool.')
         names = z.namelist()
-        pic = next(n for n in names if n.startswith('picture'))
+        pic = next((n for n in names if n.startswith('picture')), None)
+        if pic is None:
+            raise ValueError('This project file has no picture in it (damaged file?).')
         out = {'fields': meta['fields'], 'prep': _prep_back(meta['prep']),
                'picture_name': meta['picture_name'], 'picture_path': meta.get('picture_path', ''),
                'picture': z.read(pic), 'mask': None, 'comp': None, 'comp_prep': None}
