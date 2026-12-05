@@ -354,6 +354,61 @@ def test_export_with_spaces_in_paths(tmp_path):
     assert all(p.startswith(str(d)) and os.path.isfile(p) for p in r['files'].values())
 
 
+def test_export_with_polish_names_in_cp1252_mode(tmp_path):
+    """Double-clicked on Windows, Python writes text in cp1252, which has no 'ż' or 'ł'.
+    Run the export in a child process with UTF-8 mode off to see that case."""
+    import subprocess
+    import sys
+    d = tmp_path / 'rysunki żółw'
+    d.mkdir()
+    code = (
+        'import sys, tsp_core as core\n'
+        'from conftest import make_face\n'
+        'd = sys.argv[1]\n'
+        's = {**core.DEFAULTS, "image": d + "/żółw kot.png", "stipples": 1000, "generations": 3}\n'
+        'r = core.export(core.compute(make_face(), s), s)\n'
+        'print(sorted(r["files"]))\n'
+    )
+    env = {k: v for k, v in os.environ.items() if k not in ('PYTHONUTF8', 'PYTHONIOENCODING')}
+    tests = os.path.dirname(os.path.abspath(__file__))
+    env['PYTHONPATH'] = os.pathsep.join([os.path.dirname(tests), tests])
+    res = subprocess.run([sys.executable, '-X', 'utf8=0', '-c', code, str(d)], env=env,
+                         capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=300)
+    assert res.returncode == 0, res.stderr[-2000:]
+    names = os.listdir(d)
+    assert 'żółw kot_tsp1k_A4.gcode' in names
+    settings = (d / 'żółw kot_tsp1k_A4_settings.txt').read_text(encoding='utf-8')
+    assert 'żółw kot.png' in settings
+    assert not [n for n in names if n.endswith('.part')]
+
+
+def test_export_refuses_gcode_outside_the_area(settings, face, tmp_path):
+    s = {**settings, 'stipples': 1000, 'generations': 3, 'paper': 'A3', 'paper_top_y': 400}
+    r = core.export(core.compute(face, s), s)
+    assert r['info']['area_errors']
+    assert r['gcode_refused'] and 'gcode' not in r['files']
+    assert not list(tmp_path.glob('*.gcode'))
+    assert 'NOT WRITTEN' in open(r['files']['settings'], encoding='utf-8').read()
+    assert os.path.isfile(r['files']['svg'])          # the other files are still there to look at
+
+
+def test_gcode_is_written_atomically(tmp_path, monkeypatch):
+    target = tmp_path / 'a.gcode'
+    target.write_text('old good file\n')
+    real_replace = os.replace
+
+    def broken_replace(a, b):
+        raise OSError('share dropped')
+    monkeypatch.setattr(core.os, 'replace', broken_replace)
+    with pytest.raises(OSError):
+        core.write_text_atomic(str(target), 'G21\nG90\n')
+    assert target.read_text() == 'old good file\n'      # untouched, not truncated
+    assert os.listdir(tmp_path) == ['a.gcode']           # no .part left behind
+    monkeypatch.setattr(core.os, 'replace', real_replace)
+    core.write_text_atomic(str(target), 'G21\nż\n')
+    assert target.read_text(encoding='utf-8') == 'G21\nż\n'
+
+
 @pytest.mark.parametrize('flip', [False, True])
 @pytest.mark.parametrize('start', [0, 90, 180, 270])
 def test_rotate_left_turns_the_visible_picture_left(flip, start):

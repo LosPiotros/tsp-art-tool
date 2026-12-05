@@ -962,8 +962,28 @@ def gcode_line_numbers(P_work, s):
     return first + np.cumsum(keep) - 1
 
 
+def write_text_atomic(path, text):
+    """Write a UTF-8 text file so that `path` is either the old file or the whole new one,
+    never a half-written file (CNCjs lists whatever is in the G-code folder). The temporary
+    file starts with a dot so that it does not look like a drawing while it is written."""
+    folder, base = os.path.split(path)
+    part = os.path.join(folder, '.' + base + '.part')
+    try:
+        with open(part, 'w', encoding='utf-8', newline='\n') as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(part, path)
+    except BaseException:
+        try:
+            os.remove(part)
+        except OSError:
+            pass
+        raise
+
+
 def write_svg(path, P, pw, ph, pen_mm):
-    with open(path, 'w') as f:
+    with open(path, 'w', encoding='utf-8') as f:
         f.write(f'<svg xmlns="http://www.w3.org/2000/svg" width="{pw:.3f}mm" height="{ph:.3f}mm" '
                 f'viewBox="0 0 {pw:.3f} {ph:.3f}">\n'
                 f'<polyline fill="none" stroke="black" stroke-width="{pen_mm}" points="')
@@ -1081,20 +1101,21 @@ def default_name(s, comp_stipples):
 
 
 def export(comp, s, prep=None, prepared=None):
-    """Write gcode, svg, preview png, prepared image and settings txt. Returns result dict."""
+    """Write svg, preview png, prepared image, settings txt and, last, the G-code. Returns the
+    result dict. When the line leaves the firmware drawing area the G-code is NOT written
+    (result['gcode_refused'] is True and files has no 'gcode'), so nothing unsafe reaches
+    the CNCjs folder."""
     s = {**DEFAULTS, **s}
     pl = place(comp, s)
     name = s['name'].strip() or default_name(s, comp['stipples'])
     out_dir, gc_dir = output_dirs(s)
     pw, ph = pl['paper']
+    gcode_path = os.path.join(gc_dir, name + '.gcode')
     files = {
-        'gcode': os.path.join(gc_dir, name + '.gcode'),
         'svg': os.path.join(out_dir, name + '.svg'),
         'preview': os.path.join(out_dir, name + '_preview.png'),
         'settings': os.path.join(out_dir, name + '_settings.txt'),
     }
-    with open(files['gcode'], 'w', newline='\n') as f:
-        f.write('\n'.join(gcode_lines(pl['P_work'], s, pl['feeds'])) + '\n')
     write_svg(files['svg'], pl['P_paper'], pw, ph, float(s['pen_mm']))
     preview = render(pl['P_paper'], pw, ph, float(s['pen_mm']))
     preview.save(files['preview'])
@@ -1108,9 +1129,16 @@ def export(comp, s, prep=None, prepared=None):
         lines += ['', '[image preparation]'] + [f'{k} = {v}' for k, v in prep.items() if k != 'strokes']
         lines.append(f'strokes = {len(prep.get("strokes", []))}')
     lines += ['', '[result]'] + [f'{k} = {v}' for k, v in pl['info'].items()]
-    with open(files['settings'], 'w') as f:
+    refused = bool(pl['info']['area_errors'])
+    lines += ['', '[g-code]', f'{gcode_path} = ' + ('NOT WRITTEN (outside the drawing area)' if refused
+                                                    else 'written')]
+    with open(files['settings'], 'w', encoding='utf-8') as f:
         f.write('\n'.join(lines) + '\n')
-    return {**pl, 'files': files, 'preview_image': preview}
+    if not refused:
+        write_text_atomic(gcode_path, '\n'.join(gcode_lines(pl['P_work'], s, pl['feeds'])) + '\n')
+        files = {'gcode': gcode_path, **files}
+    return {**pl, 'files': files, 'preview_image': preview, 'gcode_refused': refused,
+            'gcode_path': gcode_path}
 
 
 # =========================================================================== CLI

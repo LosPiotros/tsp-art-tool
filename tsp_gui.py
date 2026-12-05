@@ -93,12 +93,28 @@ def with_one_speed(values):
     return values
 
 
+def read_json(path):
+    """A JSON file written by this tool. New files are UTF-8; files written before
+    2026-12-05 used the Windows code page, so fall back to that."""
+    with open(path, 'rb') as f:
+        raw = f.read()
+    try:
+        text = raw.decode('utf-8')
+    except UnicodeDecodeError:
+        text = raw.decode('cp1252', errors='replace')
+    return json.loads(text)
+
+
+def write_json(path, data):
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump(data, f, indent=1, ensure_ascii=False)
+
+
 def saved_settings():
     """DEFAULTS, updated with the settings remembered by the last Generate."""
     s = dict(core.DEFAULTS)
     try:
-        with open(CONFIG) as f:
-            s.update({k: v for k, v in with_one_speed(json.load(f)).items() if k in core.DEFAULTS})
+        s.update({k: v for k, v in with_one_speed(read_json(CONFIG)).items() if k in core.DEFAULTS})
     except Exception:
         pass
     return s
@@ -107,8 +123,7 @@ def saved_settings():
 def save_settings(s):
     """Remember the settings for the next start (best effort)."""
     try:
-        with open(CONFIG, 'w') as f:
-            json.dump(s, f, indent=1)
+        write_json(CONFIG, s)
     except Exception:
         pass
 
@@ -116,15 +131,13 @@ def save_settings(s):
 def read_user_presets():
     """The presets the user saved ({} when there is no readable file)."""
     try:
-        with open(PRESETS) as f:
-            return json.load(f)
+        return read_json(PRESETS)
     except Exception:
         return {}
 
 
 def write_user_presets(user):
-    with open(PRESETS, 'w') as f:
-        json.dump(user, f, indent=1)
+    write_json(PRESETS, user)
 
 
 def result_report(r, s, changed=()):
@@ -132,9 +145,11 @@ def result_report(r, s, changed=()):
     info = r['info']
     parts = []
     if info['area_errors']:
-        parts.append(('NOT SAFE TO PLOT as placed:\n', 'err'))
+        parts.append(('NOT SAFE TO PLOT as placed, so no G-code was written:\n', 'err'))
         parts += [(' - ' + e + '\n', 'err') for e in info['area_errors']]
         parts.append(('Move or shrink the paper (Paper & board tab), then press Re-export.\n', 'err'))
+        if r.get('gcode_path') and os.path.isfile(r['gcode_path']):
+            parts.append((f'Note: {r["gcode_path"]} is from an earlier export, not this one.\n', 'err'))
     else:
         parts.append(('Inside the firmware drawing area.\n', 'ok'))
     parts += [(' - ' + w + '\n', 'warn') for w in info['area_warnings']]
@@ -953,8 +968,10 @@ class App(tk.Tk):
     def _reexport(self):
         if self.comp is None or self.busy:
             return
+        s = self._checked_settings()
+        if s is None:
+            return
         try:
-            s = self._settings()
             r = core.export(self.comp, s, self.comp_prep)
         except Exception as e:
             messagebox.showerror('Re-export', str(e))
