@@ -21,12 +21,13 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from PIL import Image, ImageTk
 
+import cncjs
 import gallery
 import plot_sim
 import project_file
 import tsp_core as core
 from history import History, Ref, describe_change
-from machine import MachineConfig
+from machine import GRBL_KEYS, MachineConfig, grbl_differences
 
 HOME = os.path.expanduser('~')
 CONFIG = os.path.join(HOME, '.tsp_gui_settings.json')
@@ -34,6 +35,7 @@ PRESETS = os.path.join(HOME, '.tsp_gui_presets.json')
 GALLERY = gallery.DEFAULT_DIR
 # variants run side by side; each one already spreads its nearest-dot search over every core
 VARIANT_THREADS = max(2, min(6, (os.cpu_count() or 2) - 1))
+FOLLOW_MS = 3000             # how often 'Follow the plotter' asks CNCjs
 TITLE = 'TSP art for the polargraph'
 # settings shown in a drop-down by a readable label but stored as a short key
 LABELLED = {'start_at': core.ENDPOINTS, 'end_at': core.ENDPOINTS, 'line_style': core.LINE_STYLE_LABELS,
@@ -564,6 +566,163 @@ class App(tk.Tk):
         ttk.Label(f, text='Other files = SVG, preview, prepared picture, settings.\n'
                           'Empty = next to the picture.', foreground='#777').grid(
             row=4, column=0, columnspan=3, sticky='w', pady=(4, 0))
+
+        # the plotter: kept apart from the settings above (never in presets, projects, gallery)
+        cfg = cncjs.load_config()
+        self.pl_vars = {k: tk.StringVar(value=cfg[k]) for k in ('share', 'url', 'secret')}
+        ttk.Label(f, text='Plotter', font=BOLD).grid(row=5, column=0, sticky='w', pady=(14, 2))
+        for r, (lab, key, show) in enumerate((('Plotter folder', 'share', ''), ('CNCjs address', 'url', ''),
+                                              ('CNCjs secret', 'secret', '•')), 6):
+            ttk.Label(f, text=lab).grid(row=r, column=0, sticky='w', pady=2)
+            ttk.Entry(f, textvariable=self.pl_vars[key], width=26, show=show).grid(row=r, column=1, sticky='we')
+        ttk.Label(f, text='Secret = the "secret" line of ~/.cncrc on the Pi. Saved in '
+                          f'{os.path.basename(cncjs.CONFIG)} in your home folder, used only to read '
+                          'the plotter\'s state. Nothing is sent to the Uno.',
+                  foreground='#777', wraplength=360, justify='left').grid(row=9, column=0, columnspan=3, sticky='w')
+        row = ttk.Frame(f)
+        row.grid(row=10, column=0, columnspan=3, sticky='w', pady=(4, 0))
+        ttk.Button(row, text='Save', command=self._save_plotter).pack(side='left')
+        self.send_btn = ttk.Button(row, text='Send to plotter...', command=self._send_to_plotter,
+                                   state='disabled')
+        self.send_btn.pack(side='left', padx=4)
+        ttk.Button(row, text='Check GRBL $$', command=self._check_grbl).pack(side='left')
+        self.follow_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(f, text='Follow the plotter in the Plot simulator', variable=self.follow_var,
+                        command=self._follow_toggled).grid(row=11, column=0, columnspan=3, sticky='w', pady=(4, 0))
+        self.plot_lbl = ttk.Label(f, text='', foreground='#555', wraplength=360, justify='left')
+        self.plot_lbl.grid(row=12, column=0, columnspan=3, sticky='w')
+        self._follow_after = None
+
+    # ------------------------------------------------------------------ the plotter (31, 32, 57)
+    def _plotter_cfg(self):
+        return {k: var.get().strip() for k, var in self.pl_vars.items()}
+
+    def _save_plotter(self):
+        try:
+            cncjs.save_config(self._plotter_cfg())
+            self.plot_lbl.configure(text='Plotter connection saved.')
+        except OSError as e:
+            self.plot_lbl.configure(text=f'Could not save: {e}')
+
+    def _in_background(self, job, done):
+        """Run job() on a worker thread (the network can be slow); done(result_or_error) back here."""
+        def work():
+            try:
+                res = job()
+            except Exception as e:          # PlotterError, OSError ...: shown to the owner
+                res = e
+            self.q.put(('call', (done, res)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _send_to_plotter(self):
+        r = self.result
+        if r is None or 'gcode' not in r['files'] or r['info']['area_errors']:
+            messagebox.showerror('Send to plotter', 'Generate a drawing that fits the drawing area first.')
+            return
+        gpath, share = r['files']['gcode'], self._plotter_cfg()['share']
+        info = r['info']
+        win = tk.Toplevel(self)
+        win.title('Send to plotter')
+        win.transient(self)
+        thumb = r['files'].get('preview')
+        try:
+            im = Image.open(thumb).convert('RGB')
+            im.thumbnail((320, 320))
+            self._imgs['send'] = ImageTk.PhotoImage(im)
+            ttk.Label(win, image=self._imgs['send']).pack(padx=10, pady=(10, 4))
+        except Exception:
+            thumb = None
+        ttk.Label(win, justify='left', text=(
+            f'{os.path.basename(gpath)}\n'
+            f'{info["drawing_size_mm"]} mm on {info["paper_mm"]}, line {info["line_length_m"]} m, '
+            f'about {info["estimated_plot_min"]} min\n\nCopy it to {share}?\n'
+            'A file with the same name there is replaced.')).pack(padx=10)
+        row = ttk.Frame(win)
+        row.pack(pady=10)
+
+        def go():
+            win.destroy()
+            self.plot_lbl.configure(text='Copying to the plotter ...')
+            self._in_background(lambda: cncjs.send_to_share(gpath, share, thumb), self._sent)
+        ttk.Button(row, text='Send', style='Accent.TButton', command=go).pack(side='left', padx=4)
+        ttk.Button(row, text='Cancel', command=win.destroy).pack(side='left')
+        win.grab_set()
+
+    def _sent(self, res):
+        if isinstance(res, Exception):
+            self.plot_lbl.configure(text=f'Not sent: {res}')
+            messagebox.showerror('Send to plotter', str(res))
+        else:
+            self.plot_lbl.configure(text=f'On the plotter: {res}. Load it in CNCjs.')
+            self.status.configure(text=f'Sent to the plotter: {os.path.basename(res)}')
+
+    def _plotter_status(self):
+        cfg = self._plotter_cfg()
+        return cncjs.first_port(cncjs.controllers(cfg['url'], cfg['secret']))
+
+    def _check_grbl(self):
+        self.plot_lbl.configure(text='Asking CNCjs for the GRBL settings ...')
+        self._in_background(self._plotter_status, self._grbl_arrived)
+
+    def _grbl_arrived(self, res):
+        if isinstance(res, Exception):
+            self.plot_lbl.configure(text=str(res))
+            return
+        values = cncjs.grbl_values(res)
+        if not values:
+            self.plot_lbl.configure(text='CNCjs has no $$ values: connect the Uno in CNCjs first '
+                                         '(it reads them when it connects).')
+            return
+        try:
+            s = self._settings()
+        except ValueError as e:
+            self.plot_lbl.configure(text=f'Check the settings first: {e}')
+            return
+        diffs = grbl_differences(values, s)
+        if not diffs:
+            self.plot_lbl.configure(text='The settings match GRBL ($28, $29, $120, $11, $110/$111).')
+            return
+        lines = [f'{lab}: tool {mine:g}, GRBL {theirs:g}' for lab, mine, theirs in diffs]
+        self.plot_lbl.configure(text='Differs from GRBL:\n' + '\n'.join(lines))
+        adopt = {k: values[n] for k, n in GRBL_KEYS.items() if n in values and
+                 abs(float(s[k]) - values[n]) > 1e-6}
+        if adopt and messagebox.askyesno('GRBL settings', '\n'.join(lines) + '\n\nUse the GRBL values '
+                                         'in the tool? (Nothing is changed on the plotter.)'):
+            self._apply({k: f'{val:g}' for k, val in adopt.items()})
+            self.plot_lbl.configure(text='Now using the GRBL values: ' + ', '.join(
+                f'${GRBL_KEYS[k]}={val:g}' for k, val in adopt.items()))
+
+    def _follow_toggled(self):
+        if self._follow_after is not None:
+            self.after_cancel(self._follow_after)
+            self._follow_after = None
+        if self.follow_var.get():
+            self._follow_poll()
+        else:
+            self.plot_lbl.configure(text='')
+
+    def _follow_poll(self):
+        self._follow_after = None
+        if self.follow_var.get():
+            self._in_background(self._plotter_status, self._follow_arrived)
+
+    def _follow_arrived(self, res):
+        if not self.follow_var.get():
+            return
+        self._follow_after = self.after(FOLLOW_MS, self._follow_poll)
+        if isinstance(res, Exception):
+            self.plot_lbl.configure(text=str(res))
+            return
+        p = cncjs.progress(res)
+        if p is None:
+            self.plot_lbl.configure(text='The plotter has no G-code loaded.')
+            return
+        text = (f'Plotter: {p["name"]} line {p["received"]:,} of {p["total"]:,} ({p["fraction"]:.0%}), '
+                f'{p["state"] or p["machine"]}, {nice_time(p["remaining_s"])} left')
+        self.plot_lbl.configure(text=text)
+        mine = self.result['files'].get('gcode') if self.result else None
+        if mine and os.path.basename(mine) == os.path.basename(p['name']):
+            self.sim.follow(p['received'], text)
 
     # ================================================================== helpers
     def _info(self, parts):
@@ -1293,6 +1452,8 @@ class App(tk.Tk):
             self._quick_arrived(*data)
         elif kind == 'variant':
             self._variant_arrived(*data)
+        elif kind == 'call':
+            data[0](data[1])
 
     def _show_progress(self, f, text):
         self.bar['value'] = f * BAR_MAX
@@ -1354,6 +1515,7 @@ class App(tk.Tk):
             self._notify_done()
         self._info(result_report(r, s, changed))
         self._to_gallery(r, prep)
+        self.send_btn.configure(state='normal' if 'gcode' in r['files'] else 'disabled')
         self.sim.load(r['P_paper'], r['P_work'], r['paper'],
                       s['feed'] if r['feeds'] is None else r['feeds'], s['accel'], s['jdev'],
                       core.gcode_line_numbers(r['P_work'], s))

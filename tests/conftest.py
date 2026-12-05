@@ -53,8 +53,10 @@ def face():
 
 @pytest.fixture(autouse=True)
 def private_gallery(tmp_path, monkeypatch):
-    """No test writes into the real gallery folder in the home directory."""
+    """No test writes into the real gallery or plotter connection file."""
     import gallery
+    import cncjs
+    monkeypatch.setattr(cncjs, 'CONFIG', str(tmp_path / 'cncjs.json'))
     folder = str(tmp_path / 'gallery')
     monkeypatch.setattr(gallery, 'DEFAULT_DIR', folder)
     if 'tsp_gui' in sys.modules:

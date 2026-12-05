@@ -116,6 +116,16 @@ class PlotSimulator(ttk.Frame):
         self.t = float(self.data['times'][i])
         self._update(move_slider=True)
 
+    def follow(self, line, text):
+        """Show the real plotter: the line drawn up to G-code line `line`, and `text` below."""
+        if self.data is None:
+            return
+        i = int(np.clip(np.searchsorted(self.data['lines'], line), 0, len(self.data['lines']) - 1))
+        self.stop()
+        self.t = float(self.data['times'][i])
+        self._update(move_slider=True)
+        self.label.configure(text=f'{text}\n{self.label.cget("text")}')
+
     # ------------------------------------------------------------------ drawing
     _moving = False
 
