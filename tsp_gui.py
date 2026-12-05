@@ -50,6 +50,8 @@ QUICK_DELAY_MS = 700     # quiet time after a change before the quick preview st
 UNDO_DELAY_MS = 600      # quiet time after a change before it becomes one undo step
 BAR_MAX = 1000           # progress bar steps
 MIN_BOX = 0.02           # crop / subject boxes smaller than this (fraction) are clicks
+STROKE_COLOURS = {'keep': '#1b9e3a', 'remove': '#d0021b', 'more': '#0057b7', 'less': '#f5a623',
+                  'none': '#555555'}
 BOARD_LINE_POINTS = 4000  # the board view draws at most about this many points of the line
 
 try:  # sharp text on Windows high-DPI screens
@@ -207,7 +209,10 @@ class App(tk.Tk):
 
         self.v = {k: setting_var(k, val) for k, val in saved_settings().items()}
         self.pv = {'cutout': tk.BooleanVar(value=False), 'soft': tk.DoubleVar(value=0),
-                   'brightness': tk.DoubleVar(value=0), 'contrast': tk.DoubleVar(value=0)}
+                   'brightness': tk.DoubleVar(value=0), 'contrast': tk.DoubleVar(value=0),
+                   'face_detail': tk.BooleanVar(value=False)}
+        self.detail_small = None     # detail map for the previews (core.prepare_detail)
+        self.faces_gen = -1          # pic_gen the face boxes in self.prep were found for
         self.tool = tk.StringVar(value='crop')
         self.brush = tk.DoubleVar(value=3.0)
 
@@ -359,10 +364,17 @@ class App(tk.Tk):
         tools = (('crop', 'Crop - drag a rectangle'),
                  ('box', 'Subject - drag a box around it'),
                  ('keep', 'Keep brush - paint what must stay'),
-                 ('remove', 'Remove brush - paint background'))
+                 ('remove', 'Remove brush - paint background'),
+                 ('more', 'More detail brush - more dots here'),
+                 ('less', 'Less detail brush - fewer dots here'),
+                 ('none', 'No detail brush - leave this white'))
+        tg = ttk.Frame(f)
+        tg.grid(row=3, column=0, columnspan=3, sticky='w')
         for i, (val, text) in enumerate(tools):
-            ttk.Radiobutton(f, text=text, value=val, variable=self.tool).grid(
-                row=3 + i, column=0, columnspan=3, sticky='w')
+            ttk.Radiobutton(tg, text=text, value=val, variable=self.tool).grid(
+                row=i, column=0, sticky='w')
+        ttk.Checkbutton(f, text='Face-aware detail (more dots on faces it finds)',
+                        variable=self.pv['face_detail']).grid(row=4, column=0, columnspan=3, sticky='w')
         self._slider(f, 7, 'Brush size', self.brush, 1, 10)
 
         self._section(f, 8, 'Background')
@@ -686,7 +698,7 @@ class App(tk.Tk):
         else:
             self.prep['rotate'] = core.next_rotation(self.prep['rotate'], self.prep['flip'], angle)
         # crop, box, strokes and cut-out belong to the old orientation
-        self.prep.update(crop=None, box=None, strokes=[])
+        self.prep.update(crop=None, box=None, strokes=[], faces=[])
         self.mask = None
         self.pv['cutout'].set(False)
         self._orient()
@@ -694,7 +706,7 @@ class App(tk.Tk):
 
     def _clear_strokes(self):
         self.prep['strokes'] = []
-        self._draw_picture()
+        self._prep_changed()
         self._checkpoint()
 
     def _reset_crop(self):
@@ -705,8 +717,17 @@ class App(tk.Tk):
     def _prep_changed(self):
         if self.photo_small is None:
             return
+        if self.pv['face_detail'].get() and self.faces_gen != self.pic_gen:
+            self.faces_gen = self.pic_gen
+            self.prep['faces'] = core.find_faces(self.photo_small)
+            n = len(self.prep['faces'])
+            why = core.face_detector_status()
+            self.status.configure(text=why or (f'Face-aware detail: {n} face{"" if n == 1 else "s"} found.'
+                                               if n else 'Face-aware detail: no face found in this picture.'))
         try:
-            self.prepared_small = core.prepare(self.photo_small, self._prep_snapshot(), self.mask)
+            snap = self._prep_snapshot()
+            self.prepared_small = core.prepare(self.photo_small, snap, self.mask)
+            self.detail_small = core.prepare_detail(self.photo_small, snap)
         except Exception as e:
             self.status.configure(text=f'Picture: {e}')
             return
@@ -757,8 +778,11 @@ class App(tk.Tk):
 
     def _draw_strokes(self, c):
         x0, y0, w, h = self._disp
+        if self.pv['face_detail'].get():
+            for box in self.prep.get('faces', []):
+                c.create_oval(*self._to_canvas(box), outline='#8e24aa', width=2, dash=(4, 3))
         for kind, rad, pts in self.prep['strokes']:
-            col = '#1b9e3a' if kind == 'keep' else '#d0021b'
+            col = STROKE_COLOURS.get(kind, '#d0021b')
             width = max(2, rad * max(w, h) * 2)
             xy = []
             for x, y in pts:
@@ -830,13 +854,18 @@ class App(tk.Tk):
             if p is not None and self.prep['strokes'] and self.prep['strokes'][-1][2][-1] != p:
                 self.prep['strokes'][-1][2].append(p)
                 self._draw_picture()
-            self.status.configure(text='Stroke added. Press "Cut out background" to apply it.')
+            if self.prep['strokes'] and self.prep['strokes'][-1][0] in core.DETAIL_FACTORS:
+                self._prep_changed()               # detail brushes apply at once
+                self.status.configure(text='Detail stroke added. See "What the dots see".')
+            else:
+                self.status.configure(text='Stroke added. Press "Cut out background" to apply it.')
 
     # ---------------------------------------------------------------- cut-out
     def _cutout(self, ai=False):
         if self.photo_full is None or self.busy:
             return
-        if not ai and self.prep['box'] is None and not self.prep['strokes']:
+        if not ai and self.prep['box'] is None and not [st for st in self.prep['strokes']
+                                                         if st[0] in ('keep', 'remove')]:
             messagebox.showinfo('Cut out', 'Choose the "Subject" tool and drag a box around the subject first.')
             return
         self._set_busy(self.cut_btn, self.go_btn)
@@ -858,7 +887,7 @@ class App(tk.Tk):
             self._show(self.cv_dots, None, 'dots', 'Open a picture first')
             return
         try:
-            img = core.density_view(self.prepared_small, self._settings())
+            img = core.density_view(self.prepared_small, self._settings(), detail_map=self.detail_small)
         except Exception:
             return
         self._show(self.cv_dots, img, 'dots', 'Black = most dots, white = no dots')
@@ -877,11 +906,11 @@ class App(tk.Tk):
         except ValueError:
             return
         self.quick_job += 1
-        job, gray = self.quick_job, self.prepared_small
+        job, gray, dmap = self.quick_job, self.prepared_small, self.detail_small
 
         def work():
             try:
-                comp = core.compute(gray, s, quick=True)
+                comp = core.compute(gray, s, quick=True, detail_map=dmap)
                 pl = core.place(comp, s)
                 pw, ph = pl['paper']
                 img = core.render(pl['P_paper'], pw, ph, s['pen_mm'], px_per_mm=4,
@@ -941,7 +970,8 @@ class App(tk.Tk):
             try:
                 gray = core.prepare(photo, prep, mask)
                 comp = core.compute(gray, s, lambda f, t: self.q.put(('prog', (f, t))), self.cancel,
-                                    log=lambda m: self.q.put(('log', m)))
+                                    log=lambda m: self.q.put(('log', m)),
+                                    detail_map=core.prepare_detail(photo, prep))
                 self.q.put(('prog', (0.98, 'Writing files ...')))
                 r = core.export(comp, s, prep, gray)
                 self.q.put(('done', (r, s, comp, prep)))

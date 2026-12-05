@@ -31,6 +31,9 @@ MAX_EXTRA = 5.0            # the darkest areas get a line this many times longer
 MIN_WAVE = 0.3             # shortest wavelength, as a fraction of the row spacing
 WHITE = 0.02               # below this darkness the line runs straight
 LOOP_SIZE = 0.45           # loop radius as a fraction of the distance to the nearest dot
+LINE_SPACING = 1.6         # spiral / squiggle: row spacing = this x the spacing of the same number
+                           # of dots spread over the whole picture
+CIRCLE_SHARE = 4           # circles / cells: one loop per this many stipples
 
 
 def line_darkness(dens, spacing):

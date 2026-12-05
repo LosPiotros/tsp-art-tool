@@ -23,6 +23,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageOps
 
 import line_styles
+import style_registry
 from scipy.ndimage import gaussian_filter
 from scipy.spatial import cKDTree
 
@@ -40,17 +41,14 @@ PAPERS = {  # portrait width, height in mm
 
 # Line styles: key -> Or-opt pruning factor (classic needs a looser limit to stay as short as before)
 TSP_STYLES = {'flowing': 1.0, 'classic': 1.5}     # TSP start route -> Or-opt reach
-LINE_STYLES = ('flowing', 'classic', 'circles', 'cells', 'spiral', 'squiggle', 'hilbert', 'contour')
-LINE_STYLE_LABELS = {'Flowing (shorter line)': 'flowing', 'Classic (as before)': 'classic',
-                     'Circles (loops, halftone look)': 'circles',
-                     'Voronoi cells (stained glass)': 'cells', 'Spiral': 'spiral',
-                     'Squiggle rows': 'squiggle', 'Hilbert curve (maze look)': 'hilbert',
-                     'Contour drawing (sketch)': 'contour'}
-LOOP_STYLES = ('circles', 'cells')         # a loop round every CIRCLE_SHARE-th dot
-PATTERN_STYLES = ('spiral', 'squiggle', 'hilbert', 'contour')   # no stippling, no TSP
-LINE_SPACING = 1.6     # spiral / squiggle: row spacing = this x the spacing of the same number of
-                       # dots spread over the whole picture
-CIRCLE_SHARE = 4       # circles: one loop per this many stipples
+# Line styles are plugins (style_registry.py, styles/). These lists are built from them.
+_STYLE_LIST = style_registry.all_styles()
+LINE_STYLES = tuple(st.key for st in _STYLE_LIST)
+LINE_STYLE_LABELS = {st.label: st.key for st in _STYLE_LIST}
+LOOP_STYLES = tuple(st.key for st in _STYLE_LIST if st.kind == 'loop')
+PATTERN_STYLES = tuple(st.key for st in _STYLE_LIST if st.kind == 'pattern')   # count is "detail"
+LINE_SPACING = line_styles.LINE_SPACING
+CIRCLE_SHARE = line_styles.CIRCLE_SHARE
 SMOOTH_LABELS = {'Off': 'off', 'Light': 'light', 'Strong': 'strong'}
 TONE_LABELS = {'Gamma (set by hand)': 'gamma', 'Ink-aware (pen width and dots)': 'ink'}
 FEED_STEP = 50.0       # speed by area: F values are rounded to this many mm/min
@@ -120,7 +118,13 @@ PREP_DEFAULTS: dict[str, Any] = {
     'soft': 0,            # soft edge 0-100
     'brightness': 0,      # -50..50
     'contrast': 0,        # -50..50
+    'face_detail': False, # more dots on the faces in 'faces'
+    'faces': [],          # face boxes (x0, y0, x1, y1) as fractions of the turned image
 }
+
+# Detail brushes (strokes of these kinds) and face boxes scale the dot density.
+DETAIL_FACTORS = {'more': 3.0, 'less': 1 / 3, 'none': 0.0}
+FACE_BOOST = 2.5
 
 REF_STIPPLES, REF_AREA, REF_PEN = 30000, 210.0 * 211.0, 0.1   # the cat on A4 with a 0.1 mm pen
 
@@ -228,6 +232,8 @@ def compute_mask(im, box, strokes, max_side=600, iters=5):
     x0, y0, x1, y1 = _box_px(box, w, h)
     m[y0:y1, x0:x1] = cv2.GC_PR_FGD
     for kind, rad, pts in strokes:
+        if kind not in ('keep', 'remove'):          # detail brushes are not about the cut-out
+            continue
         val = cv2.GC_FGD if kind == 'keep' else cv2.GC_BGD
         r = max(1, int(rad * max(w, h)))
         pp = [(int(x * w), int(y * h)) for x, y in pts]
@@ -277,6 +283,92 @@ def prepare(im, prep, mask=None):
         g = g * m + (1 - m)    # masked-out areas become white
     out = Image.fromarray((g * 255 + 0.5).astype(np.uint8), 'L')
     return out.crop(crop)
+
+
+FACE_MODEL = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'models',
+                          'face_detection_yunet_2023mar.onnx')
+
+
+def face_detector_status():
+    """'' when faces can be found, otherwise why not (for the window)."""
+    if cv2 is None:
+        return 'Face-aware detail needs opencv-python.'
+    if hasattr(cv2, 'CascadeClassifier') or (hasattr(cv2, 'FaceDetectorYN') and os.path.isfile(FACE_MODEL)):
+        return ''
+    return ('Face-aware detail needs the face model file ' + os.path.basename(FACE_MODEL)
+            + ' in the models folder (OpenCV 5 has no built-in face finder).')
+
+
+def find_faces(im, max_side=900):
+    """Faces in an oriented picture, as boxes (x0, y0, x1, y1) in fractions, largest first.
+    OpenCV 4: its built-in Haar face finder. OpenCV 5: the YuNet model in models/.
+    [] when there is no detector (see face_detector_status) or no face."""
+    if face_detector_status():
+        return []
+    small = shrink(im.convert('RGB'), max_side)
+    w, h = small.size
+    if hasattr(cv2, 'CascadeClassifier'):
+        det = cv2.CascadeClassifier(os.path.join(cv2.data.haarcascades,
+                                                 'haarcascade_frontalface_default.xml'))
+        g = cv2.equalizeHist(np.asarray(small.convert('L'), np.uint8))
+        found = det.detectMultiScale(g, scaleFactor=1.1, minNeighbors=6,
+                                     minSize=(max(24, w // 25), max(24, w // 25)))
+        found = np.asarray(found, float).reshape(-1, 4)
+    else:
+        det = cv2.FaceDetectorYN.create(FACE_MODEL, '', (w, h), 0.8, 0.3, 50)
+        _, found = det.detect(cv2.cvtColor(np.asarray(small), cv2.COLOR_RGB2BGR))
+        found = np.zeros((0, 4)) if found is None else np.asarray(found)[:, :4]
+    boxes = [(max(0.0, x / w), max(0.0, y / h), min(1.0, (x + bw) / w), min(1.0, (y + bh) / h))
+             for x, y, bw, bh in found.tolist()]
+    return sorted(boxes, key=lambda b: -(b[2] - b[0]) * (b[3] - b[1]))
+
+
+def prepare_detail(im, prep, max_side=600):
+    """Dot-density factor map for the prepared picture (same crop), from the detail brushes
+    ('more' / 'less' / 'none' strokes) and, with face_detail on, the face boxes. 1 = as the
+    tone says. Returns a float32 array, or None when nothing changes the detail."""
+    p = {**PREP_DEFAULTS, **(prep or {})}
+    strokes = [st for st in p['strokes'] if st[0] in DETAIL_FACTORS]
+    faces = p['faces'] if p['face_detail'] else []
+    if not strokes and not faces:
+        return None
+    W, H = im.size
+    k = min(1.0, max_side / max(W, H))
+    w, h = max(1, round(W * k)), max(1, round(H * k))
+    side = max(w, h)
+    face = np.ones((h, w), np.float32)
+    yy, xx = np.mgrid[0:h, 0:w]
+    for x0, y0, x1, y1 in faces:
+        # an ellipse a bit larger than the box (detectors cut off the forehead and chin)
+        cx, cy = (x0 + x1) / 2 * w, (y0 + y1) / 2 * h
+        rx, ry = (x1 - x0) / 2 * w * 1.15, (y1 - y0) / 2 * h * 1.35
+        inside = ((xx - cx) / max(rx, 1)) ** 2 + ((yy - cy) / max(ry, 1)) ** 2 <= 1
+        face[inside] = FACE_BOOST
+    paint = Image.new('F', (w, h), 1.0)
+    d = ImageDraw.Draw(paint)
+    for kind, rad, pts in strokes:                  # later strokes paint over earlier ones
+        val = DETAIL_FACTORS[kind]
+        r = max(1, int(rad * side))
+        pp = [(x * w, y * h) for x, y in pts]
+        for x, y in pp:
+            d.ellipse((x - r, y - r, x + r, y + r), fill=val)
+        if len(pp) >= 2:
+            d.line(pp, fill=val, width=2 * r)
+    paint = np.asarray(paint, np.float32)
+    sigma = max(0.8, 0.006 * side)                  # soft edges, no visible seam in the dots
+    out = gaussian_filter(face, sigma * 3) * gaussian_filter(paint, sigma)
+    out[paint == 0] = 0                             # 'no detail' stays exactly white
+    x0, y0, x1, y1 = _box_px(p['crop'], w, h) if p['crop'] else (0, 0, w, h)
+    return out[y0:y1, x0:x1]
+
+
+def apply_detail(dens, detail):
+    """dens scaled by a prepare_detail map (resized to fit), capped at 1."""
+    if detail is None:
+        return dens
+    H, W = dens.shape
+    f = np.asarray(Image.fromarray(np.asarray(detail, np.float32), 'F').resize((W, H), Image.Resampling.BILINEAR))
+    return np.clip(dens * f, 0, None) / max(1.0, float(f.max()))
 
 
 # =========================================================================== density
@@ -336,9 +428,9 @@ def mm_per_px_at(gray, res, s):
     return fit_params(res, h, s)[0]
 
 
-def density_view(gray, s, size=700):
+def density_view(gray, s, size=700, detail_map=None):
     """What the dots see, as a picture (black = most dots)."""
-    d = density(gray, size, s, mm_per_px=mm_per_px_at(gray, size, s))
+    d = apply_detail(density(gray, size, s, mm_per_px=mm_per_px_at(gray, size, s)), detail_map)
     d = d / max(d.max(), 1e-6)
     return Image.fromarray((255 - d * 255).astype(np.uint8), 'L')
 
@@ -669,7 +761,10 @@ def jump_mask(P, factor=JUMP_FACTOR):
     if len(P) < 3:
         return np.zeros(max(len(P) - 1, 0), bool)
     seg = np.linalg.norm(np.diff(P, axis=0), axis=1)
-    nn = cKDTree(P).query(P, 2)[0][:, 1]
+    U, back = np.unique(P, axis=0, return_inverse=True)   # a line may pass a point twice
+    if len(U) < 2:
+        return np.zeros(len(P) - 1, bool)
+    nn = cKDTree(U).query(U, 2)[0][:, 1][back.ravel()]
     local = np.maximum(np.maximum(nn[:-1], nn[1:]), 1e-9)
     return seg > factor * local
 
@@ -819,7 +914,36 @@ def _endpoint(pts, where, W, H, s):
 
 
 # =========================================================================== compute / export
-def compute(gray, s, progress=_noop, cancel=None, quick=False, log=_noop):
+def style_inputs(gray, dens, n, gens, s, stage, cancel):
+    """The StyleInputs a line style plugin gets (see style_registry.py)."""
+    H, W = dens.shape
+
+    def stipple_fn(dots):
+        if (dens > 0).sum() < dots * 4:
+            raise ValueError('The image has too little dark area for that many dots. '
+                             'Lower the stipples or the white cutoff.')
+        return stipple(dens, dots, gens, stage(0.03, 0.88, 'Step 2 of 3 - placing dots'), cancel)
+
+    def tsp_fn(pts, style='flowing', fixed_ends=True):
+        st = _endpoint(pts, s['start_at'], W, H, s) if fixed_ends else None
+        en = _endpoint(pts, s['end_at'], W, H, s) if fixed_ends else None
+        return tsp_path(pts, stage(0.88, 0.97, 'Step 3 of 3 - finding the line'), cancel, st, en,
+                        style=style)
+
+    def check_cancel():
+        if cancel is not None and cancel.is_set():
+            raise Cancelled()
+
+    return style_registry.StyleInputs(
+        dens=dens, n=n, settings=s,
+        gray_px=lambda: np.asarray(gray.resize((W, H), Image.Resampling.LANCZOS), np.uint8),
+        stipple=stipple_fn, tsp=tsp_fn, jump_mask=jump_mask,
+        endpoint=lambda pts, where: _endpoint(pts, where, W, H, s),
+        progress=stage(0.5, 0.97, 'Step 2 of 3 - drawing the line'),
+        cancel=cancel, check_cancel=check_cancel)
+
+
+def compute(gray, s, progress=_noop, cancel=None, quick=False, log=_noop, detail_map=None):
     """The line for a prepared PIL 'L' image: stipple + TSP (flowing, classic, circles) or a
     line pattern (spiral, squiggle). Returns {'path_px': the line in pixels, 'tone': darkness
     at each point, 'W', 'H': working size, 'stipples': dots (detail) used,
@@ -834,45 +958,19 @@ def compute(gray, s, progress=_noop, cancel=None, quick=False, log=_noop):
     def stage(a, b, label):
         return lambda f, t: progress(a + (b - a) * f, f'{label}: {t}')
 
-    style = s['line_style']
+    style = style_registry.get(s['line_style'])
     progress(0.0, 'Step 1 of 3 - reading the image')
-    dens = density(gray, res, s, log, mm_per_px_at(gray, res, s))
+    dens = apply_detail(density(gray, res, s, log, mm_per_px_at(gray, res, s)), detail_map)
     H, W = dens.shape
-    if style in PATTERN_STYLES:
+    inputs = style_inputs(gray, dens, n, gens, s, stage, cancel)
+    if style.kind == 'pattern':
         progress(0.5, 'Step 2 of 3 - drawing the line')
-        spacing = LINE_SPACING * math.sqrt(W * H / n)
-        if style == 'spiral':
-            path = line_styles.spiral_path(dens, spacing)
-        elif style == 'squiggle':
-            path = line_styles.squiggle_path(dens, spacing)
-        elif style == 'hilbert':
-            path = line_styles.hilbert_path(dens, n)
-        else:
-            g = np.asarray(gray.resize((W, H), Image.Resampling.LANCZOS), np.uint8)
-            path = line_styles.contour_path(g, dens, n)
-        # spiral, rows and the Hilbert curve have no jumps; the contour joins are its jumps
-        jumps = jump_mask(path) if style == 'contour' else np.zeros(len(path) - 1, bool)
-    else:
-        dots = max(10, n // CIRCLE_SHARE) if style in LOOP_STYLES else n
-        if (dens > 0).sum() < dots * 4:
-            raise ValueError('The image has too little dark area for that many dots. '
-                             'Lower the stipples or the white cutoff.')
-        pts = stipple(dens, dots, gens, stage(0.03, 0.88, 'Step 2 of 3 - placing dots'), cancel)
-        st = _endpoint(pts, s['start_at'], W, H, s)
-        en = _endpoint(pts, s['end_at'], W, H, s)
-        order = tsp_path(pts, stage(0.88, 0.97, 'Step 3 of 3 - finding the line'), cancel, st, en,
-                         style='flowing' if style in LOOP_STYLES else style)
-        path = pts[order]
-        jumps = jump_mask(path)
-        if style in LOOP_STYLES:
-            path, starts = (line_styles.circles_path if style == 'circles' else line_styles.cells_path)(path)
-            # the move into loop i+1 starts where loop i ends, one point before loop i+1 starts
-            jumps = np.isin(np.arange(len(path) - 1), starts[1:][jumps] - 1)
+    path, jumps = style_registry.finish(*style.make(inputs))
     keys = ['stipples', 'generations', 'gamma', 'white_cutoff', 'detail', 'max_dark', 'start_at',
             'end_at', 'line_style', 'tone_model'] + (['pen_mm'] if s['tone_model'] == 'ink' else [])
     return {'path_px': path, 'tone': point_tone(dens, path, n), 'jumps': jumps, 'W': W, 'H': H,
-            'stipples': n,
-            'compute_settings': {k: s[k] for k in keys}}
+            'stipples': n, 'compute_settings': {k: s[k] for k in keys},
+            'detail_map': detail_map is not None}
 
 
 def point_tone(dens, P, n):
