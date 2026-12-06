@@ -461,3 +461,28 @@ def test_gui_auto_tune_applies_and_can_be_undone(app, tmp_path):
     app._flush()
     app._undo()
     assert app.v['gamma'].get() != tuned or tuned == '0.9'
+
+
+# --------------------------------------------------------------- 14, 25: keys, dark mode, tooltips
+def test_every_setting_has_a_tip():
+    import tips
+    for k in core.DEFAULTS:
+        if k not in ('image', 'area_x_margin', 'area_y_min', 'tension_y'):   # no field in the window
+            assert k in tips.TIPS, k
+    for k in ('soft', 'brightness', 'contrast', 'sharpen', 'black', 'white', 'face_detail', 'cutout'):
+        assert k in tips.TIPS, k
+
+
+def test_gui_tips_keys_and_dark_mode(app):
+    import tips
+    import ui_prefs
+    n = tips.attach_all(app, {str(v): k for k, v in app.v.items()})
+    assert n >= 30
+    app._apply_theme(True, save=True)
+    assert app.cv_pic.cget('background') == '#3a3c42'
+    assert ui_prefs.load()['theme'] == 'dark'
+    app._apply_theme(False, save=True)
+    assert app.cv_pic.cget('background') != '#3a3c42'
+    assert ui_prefs.load()['theme'] == 'light'
+    for seq in ('<Control-Key-3>', '<Control-g>', '<F5>', '<Control-o>', '<Control-e>', '<Escape>'):
+        assert app.bind_all(seq), seq          # (key events need window focus: not sent here)

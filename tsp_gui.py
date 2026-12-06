@@ -26,6 +26,7 @@ import cncjs
 import gallery
 import plot_sim
 import project_file
+import tips
 import tsp_core as core
 import ui_prefs
 import win_drop
@@ -67,6 +68,12 @@ MIN_BOX = 0.02           # crop / subject boxes smaller than this (fraction) are
 STROKE_COLOURS = {'keep': '#1b9e3a', 'remove': '#d0021b', 'more': '#0057b7', 'less': '#f5a623',
                   'none': '#555555', core.REGION_KIND: '#00897b'}
 BOARD_LINE_POINTS = 4000  # the board view draws at most about this many points of the line
+SHORTCUTS = (('Ctrl+O', 'Open picture'), ('Ctrl+Shift+O', 'Open project'), ('Ctrl+S', 'Save project'),
+             ('Ctrl+G or F5', 'Generate'), ('Ctrl+E', 'Re-export'), ('Esc', 'Cancel the running job'),
+             ('Ctrl+T', 'Auto-tune tone'), ('Ctrl+1 ... Ctrl+8', 'Show view 1 ... 8'),
+             ('Ctrl+Z / Ctrl+Y', 'Undo / Redo'))
+DARK = {'bg': '#2b2d31', 'panel': '#1f2023', 'field': '#383a40', 'fg': '#e6e6e6', 'muted': '#a0a4ab',
+        'accent': '#7ab7ff', 'select': '#3d6fb4', 'canvas': '#3a3c42', 'board': '#4a473f'}
 
 try:  # sharp text on Windows high-DPI screens
     import ctypes
@@ -294,6 +301,14 @@ class App(tk.Tk):
             self.bind_all(seq, lambda e: self._undo())
         for seq in ('<Control-y>', '<Control-Y>', '<Control-Shift-Z>', '<Control-Shift-z>'):
             self.bind_all(seq, lambda e: self._redo())
+        self._bind_keys()
+        var_keys = {str(var): k for k, var in list(self.v.items()) + list(self.pv.items())}
+        tips.attach_all(self, var_keys, tool_var=self.tool)
+        self._light = {'theme': ttk.Style(self).theme_use(),
+                       'canvas': {c: c.cget('background') for c in self._canvases()},
+                       'info': self.info.cget('background')}
+        if self.ui.get('theme') == 'dark':
+            self._apply_theme(True)
         self.after(POLL_MS, self._poll)
         # files dropped from Explorer: handled on the next poll, not inside the Windows hook
         self.after(200, lambda: win_drop.enable(self, lambda paths: self.q.put(('call', (self._dropped, paths)))))
@@ -320,6 +335,11 @@ class App(tk.Tk):
         self.undo_btn.pack(side='left', padx=(8, 0))
         self.redo_btn = ttk.Button(top, text='Redo', width=6, command=self._redo, state='disabled')
         self.redo_btn.pack(side='left', padx=4)
+        self.dark_var = tk.BooleanVar(value=self.ui.get('theme') == 'dark')
+        ttk.Checkbutton(top, text='Dark mode', variable=self.dark_var,
+                        command=lambda: self._apply_theme(self.dark_var.get(), save=True)).pack(
+            side='left', padx=(8, 0))
+        ttk.Button(top, text='Keys', width=5, command=self._show_keys).pack(side='left', padx=(4, 0))
         self.pic_label = ttk.Label(top, text='No picture yet', foreground='#666')
         self.pic_label.pack(side='left', padx=8)
         ttk.Button(top, text='Delete', command=self._preset_delete).pack(side='right')
@@ -2026,6 +2046,70 @@ class App(tk.Tk):
         self._remember(path)
         self.status.configure(text='Project opened.' + (' Re-export writes its line without Generate.'
                                                         if self.comp is not None else ''))
+
+    # ================================================================== keys and theme
+    def _bind_keys(self):
+        def key(seq, fn):
+            self.bind_all(seq, lambda e: (fn(), 'break')[1])
+        key('<Control-o>', self._browse_image)
+        key('<Control-O>', self._open_project)          # Ctrl+Shift+O
+        key('<Control-s>', self._save_project)
+        for seq in ('<Control-g>', '<F5>'):
+            key(seq, self._start)
+        key('<Control-e>', self._reexport)
+        key('<Control-t>', self._auto_tune)
+        self.bind_all('<Escape>', lambda e: self.cancel.set() if self.busy else None)
+        for i, tab in enumerate(self.views.tabs()[:9]):
+            self.bind_all(f'<Control-Key-{i + 1}>', lambda e, tab=tab: self.views.select(tab))
+
+    def _show_keys(self):
+        messagebox.showinfo('Keyboard shortcuts',
+                            '\n'.join(f'{k:<20}{what}' for k, what in SHORTCUTS)
+                            + '\n\nFiles: drop a picture or .tspart project on the window.')
+
+    def _canvases(self):
+        return [self.cv_pic, self.cv_dots, self.cv_quick, self.cv_result, self.cv_board, self.cv_ba]
+
+    def _apply_theme(self, dark, save=False):
+        """Dark mode: the clam theme in dark colours; light mode: back to the normal theme."""
+        st = ttk.Style(self)
+        if dark:
+            d = DARK
+            st.theme_use('clam')
+            st.configure('.', background=d['bg'], foreground=d['fg'], fieldbackground=d['field'],
+                         bordercolor=d['panel'], lightcolor=d['bg'], darkcolor=d['panel'],
+                         troughcolor=d['panel'], selectbackground=d['select'],
+                         selectforeground=d['fg'], insertcolor=d['fg'])
+            st.configure('TEntry', fieldbackground=d['field'], foreground=d['fg'])
+            st.map('TCombobox', fieldbackground=[('readonly', d['field'])],
+                   foreground=[('readonly', d['fg'])], background=[('readonly', d['bg'])])
+            st.configure('TButton', background=d['field'])
+            st.map('TButton', background=[('active', d['select']), ('disabled', d['bg'])],
+                   foreground=[('disabled', d['muted'])])
+            st.configure('TNotebook', background=d['panel'])
+            st.configure('TNotebook.Tab', background=d['panel'], foreground=d['muted'])
+            st.map('TNotebook.Tab', background=[('selected', d['bg'])],
+                   foreground=[('selected', d['fg'])])
+            st.map('TCheckbutton', background=[('active', d['bg'])])
+            st.map('TRadiobutton', background=[('active', d['bg'])])
+            st.configure('Accent.TButton', foreground=d['accent'])
+            self.option_add('*TCombobox*Listbox.background', d['field'])
+            self.option_add('*TCombobox*Listbox.foreground', d['fg'])
+            for c in self._canvases():
+                c.configure(background=d['board'] if c is self.cv_board else d['canvas'])
+            self.info.configure(background=d['panel'], foreground=d['fg'], insertbackground=d['fg'])
+            self.recent_menu.configure(background=d['field'], foreground=d['fg'])
+        else:
+            st.theme_use(self._light['theme'])
+            st.configure('Accent.TButton', foreground='#0b4a8b')
+            for c, bg in self._light['canvas'].items():
+                c.configure(background=bg)
+            self.info.configure(background=self._light['info'], foreground='black')
+            self.recent_menu.configure(background='SystemMenu', foreground='SystemMenuText')
+        self.sim.set_dark(dark) if hasattr(self.sim, 'set_dark') else None
+        if save:
+            self.ui = {**self.ui, 'theme': 'dark' if dark else 'light'}
+            ui_prefs.save(self.ui)
 
     # ================================================================== recent files, drop
     def _remember(self, path):
