@@ -5,6 +5,7 @@ import numpy as np
 
 import tsp_core as core
 from conftest import make_face
+from test_gui_flow import app  # noqa: F401  (fixture)
 
 
 # --------------------------------------------------------------- 3: levels and sharpen
@@ -39,3 +40,83 @@ def test_prepare_uses_levels(face):
     assert harder.max() == 255
     assert np.array_equal(np.asarray(core.prepare(rgb, {'sharpen': 0, 'black': 0, 'white': 100})),
                           plain.astype(np.uint8))
+
+
+# --------------------------------------------------------------- 19: auto-crop
+def test_auto_crop_face_has_paper_shape_and_frames_the_face():
+    aspect = 210 / 297
+    face = (0.4, 0.3, 0.6, 0.5)                     # 200 x 200 px face in a 1000 x 1000 picture
+    x0, y0, x1, y1 = core.auto_crop(face, 1000, 1000, aspect)
+    w, h = (x1 - x0) * 1000, (y1 - y0) * 1000
+    assert abs(w / h - aspect) < 0.01
+    assert abs(h - 200 * core.FACE_CROP_HEIGHT) < 1
+    assert x0 < 0.4 and x1 > 0.6 and y0 < 0.3 and y1 > 0.5
+    assert abs((x0 + x1) / 2 - 0.5) < 1e-6           # face centred left-right
+
+
+def test_auto_crop_stays_inside_the_picture():
+    for box in ((0.0, 0.0, 0.3, 0.3), (0.7, 0.7, 1.0, 1.0), (0.1, 0.1, 0.9, 0.9)):
+        for aspect in (0.5, 0.707, 1.414, 3.0):
+            for face in (True, False):
+                x0, y0, x1, y1 = core.auto_crop(box, 800, 600, aspect, face=face)
+                assert 0 <= x0 < x1 <= 1 + 1e-9 and 0 <= y0 < y1 <= 1 + 1e-9
+                assert abs((x1 - x0) * 800 / ((y1 - y0) * 600) - aspect) < 0.01
+
+
+def test_mask_box_and_subject_crop():
+    m = np.zeros((100, 200), np.float32)
+    m[20:60, 50:90] = 1
+    assert core.mask_box(m) == (0.25, 0.2, 0.45, 0.6)
+    assert core.mask_box(np.zeros((5, 5))) is None
+    x0, y0, x1, y1 = core.auto_crop(core.mask_box(m), 200, 100, 1.0, face=False)
+    assert x0 <= 0.25 and x1 >= 0.45 and y0 <= 0.2 and y1 >= 0.6
+
+
+def test_drawing_aspect_follows_paper_and_margin():
+    assert abs(core.drawing_aspect({'paper': 'A4'}) - 210 / 297) < 1e-9
+    assert abs(core.drawing_aspect({'paper': 'A4', 'orientation': 'landscape', 'margin': 10})
+               - 277 / 190) < 1e-9
+
+
+# --------------------------------------------------------------- 20: recent files, drop
+def test_recent_list_newest_first_no_repeats(tmp_path):
+    import ui_prefs
+    p = ui_prefs.load()
+    assert p['recent'] == [] and p['theme'] == 'light' and p['language'] == 'en'
+    for name in ('a.png', 'b.tspart', 'A.PNG'):
+        p = ui_prefs.add_recent(p, str(tmp_path / name))
+    assert ui_prefs.save(p) == ''
+    back = ui_prefs.load()
+    assert [str(x).lower() for x in back['recent']] == [str(tmp_path / 'a.png').lower(),
+                                                         str(tmp_path / 'b.tspart').lower()]
+    for i in range(30):
+        p = ui_prefs.add_recent(p, str(tmp_path / f'{i}.png'))
+    assert len(p['recent']) == ui_prefs.RECENT_MAX
+
+
+def test_ui_prefs_survive_a_broken_file(tmp_path):
+    import ui_prefs
+    with open(ui_prefs.PATH, 'w', encoding='utf-8') as f:
+        f.write('{not json')
+    assert ui_prefs.load()['recent'] == []
+    assert ui_prefs.kind_of('x.JPG') == 'picture' and ui_prefs.kind_of('x.tspart') == 'project'
+    assert ui_prefs.kind_of('x.gcode') is None
+
+
+def test_gui_drop_opens_picture_and_auto_crop(app, tmp_path):
+    from conftest import make_photo
+    from test_gui_flow import pump
+    photo, _ = make_photo()
+    pic = str(tmp_path / 'żółw kot.png')
+    photo.save(pic)
+    app._dropped([str(tmp_path / 'notes.txt'), pic])
+    pump(app, lambda: app.photo_small is not None)
+    assert app.v['image'].get() == pic
+    assert app.ui['recent'][0].lower() == pic.lower()
+    app.prep['box'] = (0.1, 0.1, 0.9, 0.9)
+    app._auto_crop()
+    assert app.prep['crop'] is not None
+    x0, y0, x1, y1 = app.prep['crop']
+    assert 0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1
+    app._fill_recent()
+    assert app.recent_menu.index('end') >= 1

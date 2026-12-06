@@ -350,6 +350,56 @@ def find_faces(im, max_side=900):
     return sorted(boxes, key=lambda b: -(b[2] - b[0]) * (b[3] - b[1]))
 
 
+FACE_CROP_HEIGHT = 2.6     # auto-crop: crop height in face heights (head and shoulders)
+FACE_CROP_EYE = 0.42       # auto-crop: the face centre sits this far down the crop
+SUBJECT_PAD = 0.06         # auto-crop to a cut-out: room round the subject, per side
+
+
+def drawing_aspect(s):
+    """Width / height of the area the drawing fills on the paper (paper minus margins)."""
+    s = {**DEFAULTS, **s}
+    pw, ph = paper_size(s)
+    m = float(s['margin'])
+    return max(pw - 2 * m, 1.0) / max(ph - 2 * m, 1.0)
+
+
+def mask_box(mask, thresh=0.5):
+    """Bounding box (x0, y0, x1, y1) in fractions of the kept part of a cut-out mask, or None."""
+    m = np.asarray(mask, np.float32)
+    ys, xs = np.nonzero(m > thresh * (255 if m.max() > 1 else 1))
+    if not len(xs):
+        return None
+    H, W = m.shape
+    return xs.min() / W, ys.min() / H, (xs.max() + 1) / W, (ys.max() + 1) / H
+
+
+def auto_crop(box, W, H, aspect, face=True):
+    """Crop (fractions) with the shape of the drawing area (aspect = width / height) round a
+    subject box (fractions of a W x H picture). face=True frames head and shoulders with the
+    face a bit above the middle; face=False fits the whole box with a little room. The crop is
+    shrunk and moved as needed to stay inside the picture."""
+    x0, y0, x1, y1 = box[0] * W, box[1] * H, box[2] * W, box[3] * H
+    bw, bh = max(x1 - x0, 1.0), max(y1 - y0, 1.0)
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    if face:
+        h = bh * FACE_CROP_HEIGHT
+        w = h * aspect
+        top = cy - FACE_CROP_EYE * h
+    else:
+        w, h = bw * (1 + 2 * SUBJECT_PAD), bh * (1 + 2 * SUBJECT_PAD)
+        if w / h > aspect:
+            h = w / aspect
+        else:
+            w = h * aspect
+        top = cy - h / 2
+    k = min(1.0, W / w, H / h)                     # too big for the picture: shrink, keep the shape
+    w, h = w * k, h * k
+    top = cy - (cy - top) * k
+    left = min(max(cx - w / 2, 0.0), W - w)
+    top = min(max(top, 0.0), H - h)
+    return left / W, top / H, (left + w) / W, (top + h) / H
+
+
 def prepare_detail(im, prep, max_side=600):
     """Dot-density factor map for the prepared picture (same crop), from the detail brushes
     ('more' / 'less' / 'none' strokes) and, with face_detail on, the face boxes. 1 = as the

@@ -56,7 +56,9 @@ def private_gallery(tmp_path, monkeypatch):
     """No test writes into the real gallery or plotter connection file."""
     import gallery
     import cncjs
+    import ui_prefs
     monkeypatch.setattr(cncjs, 'CONFIG', str(tmp_path / 'cncjs.json'))
+    monkeypatch.setattr(ui_prefs, 'PATH', str(tmp_path / 'ui.json'))
     folder = str(tmp_path / 'gallery')
     monkeypatch.setattr(gallery, 'DEFAULT_DIR', folder)
     if 'tsp_gui' in sys.modules:

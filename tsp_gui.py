@@ -26,6 +26,8 @@ import gallery
 import plot_sim
 import project_file
 import tsp_core as core
+import ui_prefs
+import win_drop
 from history import History, Ref, describe_change
 from machine import GRBL_KEYS, MachineConfig, grbl_differences
 
@@ -263,6 +265,7 @@ class App(tk.Tk):
         self.tool = tk.StringVar(value='crop')
         self.brush = tk.DoubleVar(value=3.0)
 
+        self.ui = ui_prefs.load()        # recent files, theme, language
         self._build()
         self._update_paper_state()
         self._refresh_presets()
@@ -274,6 +277,8 @@ class App(tk.Tk):
         for seq in ('<Control-y>', '<Control-Y>', '<Control-Shift-Z>', '<Control-Shift-z>'):
             self.bind_all(seq, lambda e: self._redo())
         self.after(POLL_MS, self._poll)
+        # files dropped from Explorer: handled on the next poll, not inside the Windows hook
+        self.after(200, lambda: win_drop.enable(self, lambda paths: self.q.put(('call', (self._dropped, paths)))))
         self.after_idle(self._draw_board)            # also sets the safe-to-plot label
         if CONFIG_PROBLEM:
             self.status.configure(text=CONFIG_PROBLEM)
@@ -288,6 +293,10 @@ class App(tk.Tk):
         ttk.Button(top, text='Open picture...', command=self._browse_image).pack(side='left')
         ttk.Button(top, text='Open project...', command=self._open_project).pack(side='left', padx=(4, 0))
         ttk.Button(top, text='Save project...', command=self._save_project).pack(side='left', padx=4)
+        self.recent_mb = ttk.Menubutton(top, text='Recent')
+        self.recent_menu = tk.Menu(self.recent_mb, tearoff=False, postcommand=self._fill_recent)
+        self.recent_mb.configure(menu=self.recent_menu)
+        self.recent_mb.pack(side='left')
         self.undo_btn = ttk.Button(top, text='Undo', width=6, command=self._undo, state='disabled')
         self.undo_btn.pack(side='left', padx=(8, 0))
         self.redo_btn = ttk.Button(top, text='Redo', width=6, command=self._redo, state='disabled')
@@ -427,6 +436,7 @@ class App(tk.Tk):
         ttk.Button(tf, text='Rotate left', command=lambda: self._turn(90)).pack(side='left')
         ttk.Button(tf, text='Rotate right', command=lambda: self._turn(-90)).pack(side='left', padx=4)
         ttk.Button(tf, text='Mirror', command=lambda: self._turn(0, flip=True)).pack(side='left')
+        ttk.Button(tf, text='Auto-crop', command=self._auto_crop).pack(side='left', padx=(12, 0))
 
         self._section(f, 2, 'Mouse tool on the picture')
         tools = (('crop', 'Crop - drag a rectangle'),
@@ -908,6 +918,7 @@ class App(tk.Tk):
             messagebox.showerror('Could not open the picture', str(e))
             return
         self.v['image'].set(path)
+        self._remember(path)
         self.prep = dict(core.PREP_DEFAULTS, strokes=[])
         self.mask = None
         self.comp = None
@@ -948,6 +959,38 @@ class App(tk.Tk):
         self.prep['strokes'] = []
         self._prep_changed()
         self._checkpoint()
+
+    def _auto_crop(self):
+        """Crop to the paper's shape round the largest face (head and shoulders), or else round
+        the cut-out subject or the Subject box."""
+        if self.photo_small is None:
+            return
+        try:
+            aspect = core.drawing_aspect(self._settings())
+        except ValueError as e:
+            self.status.configure(text=f'Auto-crop: {e}')
+            return
+        if self.faces_gen != self.pic_gen or not self.prep['faces']:
+            self.faces_gen = self.pic_gen
+            self.prep['faces'] = core.find_faces(self.photo_small)
+        box, face, what = None, False, ''
+        if self.prep['faces']:
+            box, face, what = self.prep['faces'][0], True, 'the face'
+        elif self.mask is not None and self.pv['cutout'].get():
+            box, what = core.mask_box(self.mask), 'the cut-out subject'
+        if box is None and self.prep['box']:
+            box, what = self.prep['box'], 'the Subject box'
+        if box is None:
+            why = core.face_detector_status()
+            self.status.configure(text='Auto-crop: no face found' + (f' ({why})' if why else '')
+                                  + '. Cut out the background or drag a Subject box first.')
+            return
+        W, H = self.photo_small.size
+        self.prep['crop'] = core.auto_crop(box, W, H, aspect, face=face)
+        self._prep_changed()
+        self._checkpoint()
+        self.status.configure(text=f'Cropped round {what} to the shape of the paper. '
+                                   'Drag a new crop to change it, or Reset crop.')
 
     def _reset_crop(self):
         self.prep['crop'] = None
@@ -1814,12 +1857,17 @@ class App(tk.Tk):
         except Exception as e:
             messagebox.showerror('Save project', str(e))
             return
+        self._remember(path)
         self.status.configure(text=f'Project saved: {os.path.basename(path)}')
 
-    def _open_project(self):
-        path = filedialog.askopenfilename(filetypes=[('TSP art project', '*' + project_file.EXT),
-                                                     ('All files', '*.*')])
-        if not path or self.busy:
+    def _open_project(self, path=None):
+        if self.busy:
+            self.status.configure(text='Wait until the current job is finished (or Cancel it), '
+                                       'then open the project.')
+            return
+        path = path or filedialog.askopenfilename(filetypes=[('TSP art project', '*' + project_file.EXT),
+                                                             ('All files', '*.*')])
+        if not path:
             return
         try:
             d = project_file.load_project(path)
@@ -1851,8 +1899,51 @@ class App(tk.Tk):
         self._draw_result()
         self.pic_label.configure(text=f'{os.path.basename(path)}  ({photo.width} x {photo.height})')
         self.views.select(self.cv_pic)
+        self._remember(path)
         self.status.configure(text='Project opened.' + (' Re-export writes its line without Generate.'
                                                         if self.comp is not None else ''))
+
+    # ================================================================== recent files, drop
+    def _remember(self, path):
+        self.ui = ui_prefs.add_recent(self.ui, path)
+        ui_prefs.save(self.ui)
+
+    def _fill_recent(self):
+        m = self.recent_menu
+        m.delete(0, 'end')
+        recent = [p for p in self.ui['recent'] if os.path.isfile(p)]
+        if not recent:
+            m.add_command(label='(nothing yet)', state='disabled')
+        for p in recent:
+            m.add_command(label=os.path.basename(p) + '   ' + os.path.dirname(p),
+                          command=lambda p=p: self._open_any(p))
+        if recent:
+            m.add_separator()
+            m.add_command(label='Clear the list', command=self._clear_recent)
+
+    def _clear_recent(self):
+        self.ui = {**self.ui, 'recent': []}
+        ui_prefs.save(self.ui)
+
+    def _open_any(self, path):
+        """Open a picture or a .tspart project, whichever the file is."""
+        kind = ui_prefs.kind_of(path)
+        if not os.path.isfile(path):
+            messagebox.showerror('Open', f'The file is not there any more:\n{path}')
+        elif kind == 'project':
+            self._open_project(path)
+        elif kind == 'picture':
+            self._open_picture(path)
+        else:
+            self.status.configure(text=f'Not a picture or project: {os.path.basename(path)}')
+
+    def _dropped(self, paths):
+        """Files dropped on the window: open the first picture or project among them."""
+        usable = [p for p in paths if ui_prefs.kind_of(p)]
+        if not usable:
+            self.status.configure(text='Drop a picture (png, jpg, ...) or a .tspart project.')
+            return
+        self._open_any(usable[0])
 
     # ================================================================== board diagram
     def _set_safe_label(self, paper_inside, s):
