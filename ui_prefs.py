@@ -1,5 +1,5 @@
-"""ui_prefs.py - window preferences that are not drawing settings: recent files, theme and
-language. Kept in ~/.tsp_gui_ui.json (UTF-8), apart from the drawing settings, so presets,
+"""ui_prefs.py - window preferences that are not drawing settings: recent files, theme,
+language, folded sections, window size and place. Kept in ~/.tsp_gui_ui.json (UTF-8), apart from the drawing settings, so presets,
 projects and the gallery never carry them. No GUI."""
 import json
 import os
@@ -8,7 +8,8 @@ PATH = os.path.join(os.path.expanduser('~'), '.tsp_gui_ui.json')
 RECENT_MAX = 12
 PICTURE_EXT = ('.png', '.jpg', '.jpeg', '.bmp', '.tif', '.tiff', '.webp')
 PROJECT_EXT = ('.tspart',)
-DEFAULTS = {'recent': [], 'theme': 'light', 'language': 'en'}
+DEFAULTS = {'recent': [], 'theme': 'light', 'language': 'en', 'folded': [], 'geometry': '',
+            'zoomed': False, 'sash': 0}
 
 
 def load(path=None):
@@ -22,6 +23,10 @@ def load(path=None):
         data = {}
     out = {**DEFAULTS, **{k: v for k, v in data.items() if k in DEFAULTS}}
     out['recent'] = [p for p in out['recent'] if isinstance(p, str)][:RECENT_MAX]
+    for k in ('folded', 'geometry', 'zoomed', 'sash'):        # wrong type in the file: default
+        if type(out[k]) is not type(DEFAULTS[k]):
+            out[k] = DEFAULTS[k]
+    out['folded'] = [s for s in out['folded'] if isinstance(s, str)]
     return out
 
 

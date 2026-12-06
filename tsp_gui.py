@@ -72,8 +72,35 @@ SHORTCUTS = (('Ctrl+O', 'Open picture'), ('Ctrl+Shift+O', 'Open project'), ('Ctr
              ('Ctrl+G or F5', 'Generate'), ('Ctrl+E', 'Re-export'), ('Esc', 'Cancel the running job'),
              ('Ctrl+T', 'Auto-tune tone'), ('Ctrl+1 ... Ctrl+8', 'Show view 1 ... 8'),
              ('Ctrl+Z / Ctrl+Y', 'Undo / Redo'))
+SHORTCUTS += (('Mouse wheel on a view', 'Zoom (dots, quick preview, result)'),
+              ('Drag / double-click', 'Move the zoomed view / fit it again'))
+# the two looks (idea 6, 10): both are the clam theme, in these colours
+LIGHT = {'bg': '#f4f5f7', 'panel': '#e6e8ec', 'field': '#ffffff', 'fg': '#1d1f23', 'muted': '#6b7078',
+         'accent': '#1e6fd9', 'accent_hover': '#2f7fe6', 'accent_down': '#1559b3', 'accent_fg': '#ffffff',
+         'heading': '#1a5bb5', 'select': '#cfe0fa', 'border': '#c8ccd3', 'hover': '#e3e8f0',
+         'canvas': '#e3e5e9', 'board': '#f4f1ea', 'info': '#fbfbfc',
+         'ok': '#1b6e20', 'warn': '#a15c00', 'err': '#b00020',
+         'ok_bg': '#e6f4ea', 'warn_bg': '#fff3e0', 'err_bg': '#fde7ea'}
 DARK = {'bg': '#2b2d31', 'panel': '#1f2023', 'field': '#383a40', 'fg': '#e6e6e6', 'muted': '#a0a4ab',
-        'accent': '#7ab7ff', 'select': '#3d6fb4', 'canvas': '#3a3c42', 'board': '#4a473f'}
+        'accent': '#3d7fd9', 'accent_hover': '#4b8de6', 'accent_down': '#2f68b5', 'accent_fg': '#ffffff',
+        'heading': '#7ab7ff', 'select': '#3d6fb4', 'border': '#4a4d55', 'hover': '#44474e',
+        'canvas': '#3a3c42', 'board': '#4a473f', 'info': '#1f2023',
+        'ok': '#7fd18b', 'warn': '#f0b45c', 'err': '#ff7b86',
+        'ok_bg': '#1e3a24', 'warn_bg': '#3d3020', 'err_bg': '#43222a'}
+STEPS = (('picture', '1  Picture'), ('drawing', '2  Drawing'), ('paper', '3  Paper'),
+         ('generate', '4  Generate'), ('send', '5  Send'))
+# mouse tools: value, palette symbol, swatch colour (None = plain), name (idea 3)
+TOOLS = (('crop', '✂', None, 'Crop - drag a rectangle'),
+         ('box', '▣', None, 'Subject - drag a box around it'),
+         ('keep', '+', STROKE_COLOURS['keep'], 'Keep brush - paint what must stay'),
+         ('remove', '−', STROKE_COLOURS['remove'], 'Remove brush - paint background'),
+         ('more', '▲', STROKE_COLOURS['more'], 'More detail brush - more dots here'),
+         ('less', '▼', STROKE_COLOURS['less'], 'Less detail brush - fewer dots here'),
+         ('none', '○', STROKE_COLOURS['none'], 'No detail brush - leave this white'),
+         (core.REGION_KIND, '2', STROKE_COLOURS[core.REGION_KIND], 'Second style brush - paint where it goes'))
+CARDS = (('time', 'Plot time'), ('line', 'Line'), ('jumps', 'Long jumps'), ('board', 'Board'))
+ZOOM_STEP, ZOOM_MAX = 1.5, 16.0
+START_RECENT = 6          # recent files on the start screen
 
 try:  # sharp text on Windows high-DPI screens
     import ctypes
@@ -235,6 +262,18 @@ def result_report(r, s, changed=()):
     return parts
 
 
+def window_geometry(saved, screen_w, screen_h, default='1360x900'):
+    """The remembered window size and place, when it is sane and still on this screen."""
+    import re
+    m = re.fullmatch(r'(\d+)x(\d+)\+(-?\d+)\+(-?\d+)', saved or '')
+    if not m:
+        return default
+    w, h, x, y = map(int, m.groups())
+    if w < 600 or h < 400 or x < -50 or y < -50 or x > screen_w - 150 or y > screen_h - 150:
+        return default
+    return f'{min(w, screen_w)}x{min(h, screen_h)}+{x}+{y}'
+
+
 def setting_var(key, value):
     """tkinter variable for one setting (drop-down settings hold their label)."""
     if isinstance(core.DEFAULTS[key], bool):
@@ -248,8 +287,15 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title(TITLE)
-        self.geometry('1360x900')
+        self.ui = ui_prefs.load()        # recent files, theme, language, window size, folds
+        self.geometry(window_geometry(self.ui.get('geometry', ''), self.winfo_screenwidth(),
+                                      self.winfo_screenheight()))
         self.minsize(1100, 720)
+        if self.ui.get('zoomed'):
+            self.after_idle(lambda: self.state('zoomed'))
+        self.protocol('WM_DELETE_WINDOW', self._close)
+        self.pal = DARK if self.ui.get('theme') == 'dark' else LIGHT
+        self._style(self.pal)            # before building: the sizes depend on the paddings
         self.q = queue.Queue()
         self.cancel = threading.Event()
         self.busy = False
@@ -290,7 +336,10 @@ class App(tk.Tk):
         self.tool = tk.StringVar(value='crop')
         self.brush = tk.DoubleVar(value=3.0)
 
-        self.ui = ui_prefs.load()        # recent files, theme, language
+        self._safe_state = ('ok', '')    # for the Board card: ok / warn / err
+        self._link = 'CNCjs: not checked yet'
+        self._sent_ok = False
+        self._ticks = 0
         self._build()
         self._update_paper_state()
         self._refresh_presets()
@@ -304,12 +353,12 @@ class App(tk.Tk):
         self._bind_keys()
         var_keys = {str(var): k for k, var in list(self.v.items()) + list(self.pv.items())}
         tips.attach_all(self, var_keys, tool_var=self.tool)
-        self._light = {'theme': ttk.Style(self).theme_use(),
-                       'canvas': {c: c.cget('background') for c in self._canvases()},
-                       'info': self.info.cget('background'),
-                       'form': self._forms[0][1].cget('background')}
-        if self.ui.get('theme') == 'dark':
-            self._apply_theme(True)
+        self._apply_theme(self.ui.get('theme') == 'dark')
+        self._restore_folds()
+        self._palette_refresh()
+        sash = int(self.ui.get('sash') or 0)
+        if sash:
+            self.after_idle(lambda: self.body.sashpos(0, min(max(sash, 300), 900)))
         self.after(POLL_MS, self._poll)
         # files dropped from Explorer: handled on the next poll, not inside the Windows hook
         self.after(200, lambda: win_drop.enable(self, lambda paths: self.q.put(('call', (self._dropped, paths)))))
@@ -322,91 +371,115 @@ class App(tk.Tk):
 
     # ================================================================== layout
     def _build(self):
-        top = ttk.Frame(self, padding=(8, 6))
+        top = ttk.Frame(self, padding=(10, 6, 10, 4))
         top.pack(fill='x')
-        ttk.Button(top, text='Open picture...', command=self._browse_image).pack(side='left')
-        ttk.Button(top, text='Blank page', command=self._blank_page).pack(side='left', padx=(4, 0))
-        ttk.Button(top, text='Open project...', command=self._open_project).pack(side='left', padx=(4, 0))
-        ttk.Button(top, text='Save project...', command=self._save_project).pack(side='left', padx=4)
-        self.recent_mb = ttk.Menubutton(top, text='Recent')
-        self.recent_menu = tk.Menu(self.recent_mb, tearoff=False, postcommand=self._fill_recent)
-        self.recent_mb.configure(menu=self.recent_menu)
-        self.recent_mb.pack(side='left')
-        self.undo_btn = ttk.Button(top, text='Undo', width=6, command=self._undo, state='disabled')
-        self.undo_btn.pack(side='left', padx=(8, 0))
-        self.redo_btn = ttk.Button(top, text='Redo', width=6, command=self._redo, state='disabled')
-        self.redo_btn.pack(side='left', padx=4)
+        self.undo_btn = ttk.Button(top, text='↶ Undo', width=8, command=self._undo, state='disabled')
+        self.undo_btn.pack(side='left')
+        self.redo_btn = ttk.Button(top, text='↷ Redo', width=8, command=self._redo, state='disabled')
+        self.redo_btn.pack(side='left', padx=(4, 0))
+        self.pic_label = ttk.Label(top, text='No picture yet', style='Hint.TLabel')
+        self.pic_label.pack(side='left', padx=12)
         self.dark_var = tk.BooleanVar(value=self.ui.get('theme') == 'dark')
         ttk.Checkbutton(top, text='Dark mode', variable=self.dark_var,
                         command=lambda: self._apply_theme(self.dark_var.get(), save=True)).pack(
-            side='left', padx=(8, 0))
-        ttk.Button(top, text='Keys', width=5, command=self._show_keys).pack(side='left', padx=(4, 0))
-        self.pic_label = ttk.Label(top, text='No picture yet', foreground='#666')
-        self.pic_label.pack(side='left', padx=8)
-        ttk.Button(top, text='Delete', command=self._preset_delete).pack(side='right')
-        ttk.Button(top, text='Save as preset...', command=self._preset_save).pack(side='right', padx=4)
+            side='right', padx=(12, 0))
+        self.preset_mb = ttk.Menubutton(top, text='⋯', width=2)
+        self.preset_menu = tk.Menu(self.preset_mb, tearoff=False)
+        self.preset_menu.add_command(label='Save as preset...', command=self._preset_save)
+        self.preset_menu.add_command(label='Delete this preset', command=self._preset_delete)
+        self.preset_mb.configure(menu=self.preset_menu)
+        self.preset_mb.pack(side='right', padx=(4, 0))
         self.preset_cb = ttk.Combobox(top, width=24, state='readonly')
         self.preset_cb.pack(side='right')
         self.preset_cb.bind('<<ComboboxSelected>>', lambda e: self._preset_load())
-        ttk.Label(top, text='Preset:').pack(side='right', padx=4)
+        ttk.Label(top, text='Preset').pack(side='right', padx=6)
 
-        body = ttk.Frame(self)
-        body.pack(fill='both', expand=True)
-        left = ttk.Frame(body, padding=(8, 0, 8, 8), width=LEFT_MIN)
-        left.pack(side='left', fill='y')
+        self.step_bar = tk.Frame(self, padx=10, pady=4)       # 1 Picture > 2 Drawing > ... (idea 2)
+        self.step_bar.pack(fill='x')
+        self.step_items = {}
+        for i, (key, text) in enumerate(STEPS):
+            if i:
+                tk.Label(self.step_bar, text='›', font=('Segoe UI', 11)).pack(side='left', padx=2)
+            lab = tk.Label(self.step_bar, text=text, font=FONT, padx=10, pady=2, cursor='hand2')
+            lab.pack(side='left')
+            lab.bind('<Button-1>', lambda e, k=key: self._step_go(k))
+            self.step_items[key] = lab
+        self._steps_last = None
+        self._seen_tabs = set()
+
+        self.status_bar = ttk.Frame(self, style='Status.TFrame', padding=(10, 3))   # idea 8
+        self.status_bar.pack(side='bottom', fill='x')
+        self.sb_left = ttk.Label(self.status_bar, style='Status.TLabel')
+        self.sb_left.pack(side='left')
+        self.sb_link = ttk.Label(self.status_bar, style='Status.TLabel', text='CNCjs: not checked yet')
+        self.sb_link.pack(side='right')
+        self.sb_mid = ttk.Label(self.status_bar, style='Status.TLabel')
+        self.sb_mid.pack(side='right', padx=16)
+        self._status_last = None
+
+        self.body = ttk.PanedWindow(self, orient='horizontal')    # drag the divider (idea 11)
+        self.body.pack(fill='both', expand=True, padx=6, pady=(2, 4))
+        left = ttk.Frame(self.body, padding=(4, 0, 8, 4), width=LEFT_MIN)
         left.pack_propagate(False)
-        right = ttk.Frame(body, padding=(0, 0, 8, 8))
-        right.pack(side='left', fill='both', expand=True)
+        right = ttk.Frame(self.body, padding=(6, 0, 4, 4))
+        self.body.add(left, weight=0)
+        self.body.add(right, weight=1)
+        self.left = left
 
-        tabs = ttk.Notebook(left)
+        self.tabs = tabs = ttk.Notebook(left)
         tabs.pack(fill='both', expand=True)
         self._forms = []                 # (inner frame, its scroll canvas) of the settings tabs
+        self.tab_frames = {}
         self._tab_picture(tabs)
         self._tab_drawing(tabs)
         self._tab_board(tabs)
         self._tab_output(tabs)
         self._tab_history(tabs)
         self._tab_gallery(tabs)
+        tabs.bind('<<NotebookTabChanged>>', lambda e: self._seen_tabs.add(tabs.select()), add='+')
         # the panel is as wide as the widest settings tab needs (fonts and Windows scaling differ)
         self.update_idletasks()
         outers = {str(f.outer) for f, _ in self._forms}
         need = max([f.winfo_reqwidth() + 18 for f, _ in self._forms]
                    + [tabs.nametowidget(t).winfo_reqwidth() for t in tabs.tabs() if str(t) not in outers]) + 24
-        left.configure(width=max(LEFT_MIN, min(LEFT_MAX, need)))
+        self.left_width = max(LEFT_MIN, min(LEFT_MAX, need))
+        left.configure(width=self.left_width)
 
         run = ttk.Frame(left)
-        run.pack(fill='x', pady=(6, 0))
-        ttk.Style(self).configure('Accent.TButton', font=BOLD, foreground='#0b4a8b', padding=(6, 6))
-        self.go_btn = ttk.Button(run, text='Generate', command=self._start, style='Accent.TButton')
+        run.pack(fill='x', pady=(8, 0))
+        self.go_btn = ttk.Button(run, text='Generate   (F5)', command=self._start, style='Accent.TButton')
         self.go_btn.pack(side='left', fill='x', expand=True)
         self.stop_btn = ttk.Button(run, text='Cancel', command=self.cancel.set, state='disabled')
-        self.stop_btn.pack(side='left', padx=(6, 0))
+        self.stop_btn.pack(side='left', padx=(6, 0), fill='y')
         self.reexp_btn = ttk.Button(left, text='Re-export with the current paper / placement / machine',
                                     command=self._reexport, state='disabled')
         self.reexp_btn.pack(fill='x', pady=(4, 0))
         self.safe_lbl = ttk.Label(left, text='', font=BOLD, wraplength=390)
-        self.safe_lbl.pack(fill='x', pady=(4, 0))
+        self.safe_lbl.pack(fill='x', pady=(6, 0))
         self.bar = ttk.Progressbar(left, maximum=BAR_MAX)
         self.bar.pack(fill='x', pady=(6, 2))
         self.status = ttk.Label(left, text='Open a picture to start', wraplength=390)
         self.status.pack(fill='x')
-        self.eta = ttk.Label(left, text='', foreground='#666')
+        self.eta = ttk.Label(left, text='', style='Hint.TLabel')
         self.eta.pack(fill='x')
 
         self.views = ttk.Notebook(right)
         self.views.pack(fill='both', expand=True)
-        self.cv_pic = tk.Canvas(self.views, background='#d9d9d9', highlightthickness=0, cursor='crosshair')
-        self.cv_dots = tk.Canvas(self.views, background='#e8e8e8', highlightthickness=0)
-        self.cv_quick = tk.Canvas(self.views, background='#e8e8e8', highlightthickness=0)
-        self.cv_result = tk.Canvas(self.views, background='#e8e8e8', highlightthickness=0)
-        self.cv_board = tk.Canvas(self.views, background='#f4f1ea', highlightthickness=0)
-        self.cv_ba = tk.Canvas(self.views, background='#e8e8e8', highlightthickness=0, cursor='sb_h_double_arrow')
+        self.cv_pic = tk.Canvas(self.views, highlightthickness=0, cursor='crosshair')
+        self.cv_dots = tk.Canvas(self.views, highlightthickness=0)
+        self.cv_quick = tk.Canvas(self.views, highlightthickness=0)
+        self.cv_result = tk.Canvas(self.views, highlightthickness=0)
+        self.cv_board = tk.Canvas(self.views, highlightthickness=0)
+        self.cv_ba = tk.Canvas(self.views, highlightthickness=0, cursor='sb_h_double_arrow')
         self.sim = plot_sim.PlotSimulator(self.views)
         self.var_box = self._variants_view(self.views)
-        for c, t in ((self.cv_pic, 'Picture'), (self.cv_dots, 'What the dots see'),
-                     (self.cv_quick, 'Quick preview'), (self.var_box, 'Variants'), (self.cv_result, 'Result'),
-                     (self.cv_ba, 'Before / after'),
-                     (self.cv_board, 'Board placement'), (self.sim, 'Plot simulator')):
+        # (tab, full name for the View menu, widget)
+        self.view_names = (('Picture', 'Picture', self.cv_pic), ('Dots', 'What the dots see', self.cv_dots),
+                           ('Preview', 'Quick preview', self.cv_quick), ('Variants', 'Variants', self.var_box),
+                           ('Result', 'Result', self.cv_result), ('Before/after', 'Before / after', self.cv_ba),
+                           ('Board', 'Board placement', self.cv_board),
+                           ('Simulator', 'Plot simulator', self.sim))
+        for t, _, c in self.view_names:
             self.views.add(c, text=t)
         self.cv_ba.bind('<Configure>', lambda e: self._draw_ba())
         for seq in ('<ButtonPress-1>', '<B1-Motion>'):
@@ -419,14 +492,41 @@ class App(tk.Tk):
         self.cv_pic.bind('<ButtonPress-1>', self._mouse_down)
         self.cv_pic.bind('<B1-Motion>', self._mouse_move)
         self.cv_pic.bind('<ButtonRelease-1>', self._mouse_up)
+        self._zoom, self._shown, self._view, self._pan = {}, {}, {}, None
+        for c in self._zoomable():                                   # zoom and pan (idea 9)
+            c.bind('<MouseWheel>', lambda e, c=c: self._wheel_zoom(c, e))
+            c.bind('<ButtonPress-1>', lambda e, c=c: self._pan_start(c, e))
+            c.bind('<B1-Motion>', lambda e, c=c: self._pan_move(c, e))
+            c.bind('<Double-Button-1>', lambda e, c=c: self._zoom_fit(c))
+        self._start_screen()
 
-        self.info = tk.Text(right, height=8, wrap='word', relief='flat', background='#fafafa', font=FONT)
+        below = ttk.Frame(right)
+        below.pack(fill='x', pady=(6, 0))
+        self.cards = {}                                              # result cards (idea 7)
+        self.card_row = tk.Frame(below)
+        self.card_row.pack(side='left', fill='x', expand=True)
+        for key, title in CARDS:
+            box = tk.Frame(self.card_row, highlightthickness=1, padx=10, pady=4)
+            box.pack(side='left', padx=(0, 6), fill='y')
+            t = tk.Label(box, text=title, font=FONT, anchor='w')
+            t.pack(anchor='w')
+            v = tk.Label(box, text='—', font=('Segoe UI', 11, 'bold'), anchor='w')
+            v.pack(anchor='w')
+            self.cards[key] = (box, t, v)
+        zf = ttk.Frame(below)
+        zf.pack(side='right')
+        ttk.Label(zf, text='Zoom', style='Hint.TLabel').pack(side='left', padx=(0, 4))
+        ttk.Button(zf, text='−', width=3, command=lambda: self._zoom_by(1 / ZOOM_STEP)).pack(side='left')
+        ttk.Button(zf, text='+', width=3, command=lambda: self._zoom_by(ZOOM_STEP)).pack(side='left', padx=2)
+        ttk.Button(zf, text='Fit', width=4, command=lambda: self._zoom_fit(None)).pack(side='left')
+
+        self.info = tk.Text(right, height=5, wrap='word', relief='flat', font=FONT, padx=8, pady=6,
+                            highlightthickness=0)
         self.info.pack(fill='x', pady=(6, 0))
-        for tag, col in (('err', ERR_COLOUR), ('warn', WARN_COLOUR), ('ok', OK_COLOUR)):
-            self.info.tag_configure(tag, foreground=col)
         self._info([('1. Open a picture.  2. Crop it and cut out the background (Picture tab).  '
-                     '3. Adjust the Drawing settings while watching "What the dots see" and the '
-                     'quick preview.  4. Choose paper and placement.  5. Generate.\n', None)])
+                     '3. Adjust the Drawing settings while watching the Dots view and the '
+                     'Preview.  4. Choose paper and placement.  5. Generate.\n', None)])
+        self._menus()
 
         # live updates
         for k in ('gamma', 'white_cutoff', 'detail', 'max_dark', 'tone_model'):  # dots view + preview
@@ -440,7 +540,58 @@ class App(tk.Tk):
         for var in self.pv.values():                                     # cut-out and tone
             var.trace_add('write', lambda *_: self._prep_changed())
 
-    def _form(self, parent):
+    def _menus(self):
+        """Menu bar (idea 1): everything the old row of buttons did, plus the views."""
+        mb = tk.Menu(self)
+        fm = tk.Menu(mb, tearoff=False)
+        fm.add_command(label='Open picture...', accelerator='Ctrl+O', command=self._browse_image)
+        fm.add_command(label='Blank page', command=self._blank_page)
+        fm.add_separator()
+        fm.add_command(label='Open project...', accelerator='Ctrl+Shift+O', command=self._open_project)
+        fm.add_command(label='Save project...', accelerator='Ctrl+S', command=self._save_project)
+        self.recent_menu = tk.Menu(fm, tearoff=False, postcommand=self._fill_recent)
+        fm.add_cascade(label='Recent', menu=self.recent_menu)
+        fm.add_separator()
+        fm.add_command(label='Send to plotter...', command=self._send_to_plotter)
+        fm.add_separator()
+        fm.add_command(label='Exit', command=self._close)
+        em = tk.Menu(mb, tearoff=False)
+        em.add_command(label='Undo', accelerator='Ctrl+Z', command=self._undo)
+        em.add_command(label='Redo', accelerator='Ctrl+Y', command=self._redo)
+        em.add_separator()
+        em.add_command(label='Auto-crop', command=self._auto_crop)
+        em.add_command(label='Auto-tune tone', accelerator='Ctrl+T', command=self._auto_tune)
+        em.add_command(label='Suggest dots for this paper and pen', command=self._suggest)
+        em.add_separator()
+        em.add_command(label='Save as preset...', command=self._preset_save)
+        em.add_command(label='Delete this preset', command=self._preset_delete)
+        dm = tk.Menu(mb, tearoff=False)
+        dm.add_command(label='Generate', accelerator='F5', command=self._start)
+        dm.add_command(label='Re-export', accelerator='Ctrl+E', command=self._reexport)
+        dm.add_command(label='Cancel', accelerator='Esc', command=self.cancel.set)
+        dm.add_separator()
+        dm.add_command(label='Make variants', command=self._make_variants)
+        vm = tk.Menu(mb, tearoff=False)
+        for i, (_, t, c) in enumerate(self.view_names):
+            vm.add_command(label=t, accelerator=f'Ctrl+{i + 1}', command=lambda c=c: self.views.select(c))
+        vm.add_separator()
+        vm.add_command(label='Zoom in', command=lambda: self._zoom_by(ZOOM_STEP))
+        vm.add_command(label='Zoom out', command=lambda: self._zoom_by(1 / ZOOM_STEP))
+        vm.add_command(label='Fit', command=lambda: self._zoom_fit(None))
+        vm.add_separator()
+        vm.add_checkbutton(label='Dark mode', variable=self.dark_var,
+                           command=lambda: self._apply_theme(self.dark_var.get(), save=True))
+        vm.add_command(label='Reset the panel width', command=self._reset_layout)
+        hm = tk.Menu(mb, tearoff=False)
+        hm.add_command(label='Getting started', command=self._show_steps_help)
+        hm.add_command(label='Keyboard shortcuts', command=self._show_keys)
+        for label, menu in (('File', fm), ('Edit', em), ('Drawing', dm), ('View', vm), ('Help', hm)):
+            mb.add_cascade(label=label, menu=menu)
+        self.configure(menu=mb)
+        self.menubar = mb
+        self._all_menus = [fm, em, dm, vm, hm, self.recent_menu, self.preset_menu]
+
+    def _form(self, parent, name=''):
         """A settings page that scrolls when it is taller than the window (so Generate below the
         tabs always stays in view). Returns the inner frame; add f.outer to the notebook."""
         outer = ttk.Frame(parent)
@@ -452,7 +603,7 @@ class App(tk.Tk):
         cv.grid(row=0, column=0, sticky='nsew')
         sb.grid(row=0, column=1, sticky='ns')
         sb.grid_remove()
-        f = ttk.Frame(cv, padding=8)
+        f = ttk.Frame(cv, padding=(10, 8))
         # when the panel is too narrow, grid squeezes the column with weight first: let that be
         # the grey hints (column 2), never the input boxes (column 1)
         f.columnconfigure(2, weight=1)
@@ -475,6 +626,8 @@ class App(tk.Tk):
         outer.bind('<Enter>', lambda e: self.bind_all('<MouseWheel>', wheel))
         outer.bind('<Leave>', lambda e: self.unbind_all('<MouseWheel>'))
         f.outer = outer
+        f.name = name
+        f.sections = {}                 # header row -> [header label, title, folded widgets or None]
         self._forms.append((f, cv))
         return f
 
@@ -483,28 +636,85 @@ class App(tk.Tk):
         e = ttk.Entry(f, textvariable=self.v[key], width=width)
         e.grid(row=r, column=1, sticky='w', pady=2)
         if tip:
-            ttk.Label(f, text=tip, foreground='#777').grid(row=r, column=2, sticky='w', padx=4)
+            ttk.Label(f, text=tip, style='Hint.TLabel').grid(row=r, column=2, sticky='w', padx=4)
         return e
 
     def _section(self, f, r, text):
-        ttk.Label(f, text=text, font=BOLD).grid(row=r, column=0, columnspan=3, sticky='w', pady=(10, 2))
+        """A section heading; click it to fold the rows under it away (idea 4)."""
+        lab = ttk.Label(f, text='▾  ' + text, style='Section.TLabel', cursor='hand2')
+        lab.grid(row=r, column=0, columnspan=3, sticky='w', pady=(10, 3))
+        lab.bind('<Button-1>', lambda e: self._fold(f, r))
+        f.sections[r] = [lab, text, None]
 
-    def _slider(self, f, r, label, var, lo, hi):
+    def _fold(self, f, r, save=True):
+        """Fold or unfold the rows between section r and the next section of the page."""
+        lab, text, hidden = f.sections[r]
+        if hidden is None:
+            nxt = min([k for k in f.sections if k > r], default=10 ** 6)
+            hidden = [w for w in f.grid_slaves() if r < int(w.grid_info()['row']) < nxt]
+            for w in hidden:
+                w.grid_remove()
+            f.sections[r][2] = hidden
+            lab.configure(text='▸  ' + text)
+        else:
+            for w in hidden:
+                w.grid()
+            f.sections[r][2] = None
+            lab.configure(text='▾  ' + text)
+        if save:
+            self.ui = {**self.ui, 'folded': self._folded_names()}
+            ui_prefs.save(self.ui)
+
+    def _folded_names(self):
+        return sorted(f'{f.name}/{sec[1]}' for f, _ in self._forms for sec in f.sections.values()
+                      if sec[2] is not None)
+
+    def _restore_folds(self):
+        want = set(self.ui.get('folded', []))
+        for f, _ in self._forms:
+            for r, sec in sorted(f.sections.items()):
+                if f'{f.name}/{sec[1]}' in want and sec[2] is None:
+                    self._fold(f, r, save=False)
+
+    def _slider(self, f, r, label, var, lo, hi, default=None):
+        """Slider with a number box beside it (type a value, Enter); double-click the slider to
+        put it back to its default (idea 5)."""
         ttk.Label(f, text=label).grid(row=r, column=0, sticky='w', pady=2)
-        ttk.Scale(f, from_=lo, to=hi, variable=var, orient='horizontal', length=170).grid(
-            row=r, column=1, sticky='we')
-        lab = ttk.Label(f, width=5)
-        lab.grid(row=r, column=2, sticky='w', padx=4)
+        sc = ttk.Scale(f, from_=lo, to=hi, variable=var, orient='horizontal', length=170)
+        sc.grid(row=r, column=1, sticky='we')
+        box = tk.StringVar()
+        e = ttk.Entry(f, textvariable=box, width=5, justify='right')
+        e.grid(row=r, column=2, sticky='w', padx=4)
 
         def upd(*_):
-            lab.configure(text=f'{var.get():.0f}')
+            try:
+                box.set(f'{var.get():.0f}')
+            except tk.TclError:
+                pass
+
+        def typed(_=None):
+            try:
+                val = float(box.get().replace(',', '.'))
+            except ValueError:
+                upd()
+                return
+            var.set(min(max(val, lo), hi))
+            upd()
+
+        e.bind('<Return>', typed)
+        e.bind('<FocusOut>', typed)
+        if default is not None:
+            sc.bind('<Double-Button-1>', lambda ev: self.after_idle(lambda: var.set(default)))
         var.trace_add('write', upd)
         upd()
+        e.typed = typed                    # (for the tests: no key events without window focus)
+        return e
 
     # ------------------------------------------------------------------ tab: picture
     def _tab_picture(self, nb):
-        f = self._form(nb)
+        f = self._form(nb, 'Picture')
         nb.add(f.outer, text='Picture')
+        self.tab_frames['picture'] = f.outer
         self._section(f, 0, 'Turn')
         tf = ttk.Frame(f)
         tf.grid(row=1, column=0, columnspan=3, sticky='w')
@@ -514,22 +724,22 @@ class App(tk.Tk):
         ttk.Button(tf, text='Auto-crop', command=self._auto_crop).pack(side='left', padx=(12, 0))
 
         self._section(f, 2, 'Mouse tool on the picture')
-        tools = (('crop', 'Crop - drag a rectangle'),
-                 ('box', 'Subject - drag a box around it'),
-                 ('keep', 'Keep brush - paint what must stay'),
-                 ('remove', 'Remove brush - paint background'),
-                 ('more', 'More detail brush - more dots here'),
-                 ('less', 'Less detail brush - fewer dots here'),
-                 ('none', 'No detail brush - leave this white'),
-                 (core.REGION_KIND, 'Second style brush - paint where it goes'))
-        tg = ttk.Frame(f)
-        tg.grid(row=3, column=0, columnspan=3, sticky='w')
-        for i, (val, text) in enumerate(tools):
-            ttk.Radiobutton(tg, text=text, value=val, variable=self.tool).grid(
-                row=i, column=0, sticky='w')
+        self.palette = tk.Frame(f)                   # the mouse tools as a palette (idea 3)
+        self.palette.grid(row=3, column=0, columnspan=3, sticky='w', pady=(2, 0))
+        self.pal_items = {}
+        for val, glyph, colour, text in TOOLS:
+            lab = tk.Label(self.palette, text=glyph, width=3, font=('Segoe UI Symbol', 11), cursor='hand2',
+                           highlightthickness=2, borderwidth=0, pady=3)
+            lab.pack(side='left', padx=(0, 3))
+            lab.bind('<Button-1>', lambda e, v=val: self.tool.set(v))
+            tips.Tooltip(lab, text + '\n\n' + tips.TIPS.get('tool:' + val, ''))
+            self.pal_items[val] = (lab, colour)
+        self.tool_lbl = ttk.Label(f, text='', font=BOLD)
+        self.tool_lbl.grid(row=5, column=0, columnspan=3, sticky='w', pady=(2, 2))
+        self.tool.trace_add('write', lambda *_: self._palette_refresh())
         ttk.Checkbutton(f, text='Face-aware detail (more dots on faces it finds)',
                         variable=self.pv['face_detail']).grid(row=4, column=0, columnspan=3, sticky='w')
-        self._slider(f, 7, 'Brush size', self.brush, 1, 10)
+        self._slider(f, 7, 'Brush size', self.brush, 1, 10, 3.0)
 
         self._section(f, 8, 'Background')
         has_ai = core.rembg_available()
@@ -551,27 +761,31 @@ class App(tk.Tk):
                           'wrong, paint Keep / Remove strokes and press Cut out\n'
                           'again. Removed areas show pale red.'
                           + ('' if has_ai else '\nAI button: pip install rembg'),
-                  foreground='#777').grid(row=12, column=0, columnspan=3, sticky='w', pady=(2, 0))
+                  style='Hint.TLabel').grid(row=12, column=0, columnspan=3, sticky='w', pady=(2, 0))
 
         self._section(f, 13, 'Tone')
-        self._slider(f, 14, 'Soft edge', self.pv['soft'], 0, 100)
-        self._slider(f, 15, 'Brightness', self.pv['brightness'], -50, 50)
-        self._slider(f, 16, 'Contrast', self.pv['contrast'], -50, 50)
-        self._slider(f, 17, 'Sharpen', self.pv['sharpen'], 0, 100)
-        self._slider(f, 18, 'Black point %', self.pv['black'], 0, 50)
-        self._slider(f, 19, 'White point %', self.pv['white'], 50, 100)
+        self._slider(f, 14, 'Soft edge', self.pv['soft'], 0, 100, core.PREP_DEFAULTS['soft'])
+        self._slider(f, 15, 'Brightness', self.pv['brightness'], -50, 50, core.PREP_DEFAULTS['brightness'])
+        self._slider(f, 16, 'Contrast', self.pv['contrast'], -50, 50, core.PREP_DEFAULTS['contrast'])
+        self._slider(f, 17, 'Sharpen', self.pv['sharpen'], 0, 100, core.PREP_DEFAULTS['sharpen'])
+        self._slider(f, 18, 'Black point %', self.pv['black'], 0, 50, core.PREP_DEFAULTS['black'])
+        self._slider(f, 19, 'White point %', self.pv['white'], 50, 100, core.PREP_DEFAULTS['white'])
 
     # ------------------------------------------------------------------ tab: drawing
     def _tab_drawing(self, nb):
-        f = self._form(nb)
+        f = self._form(nb, 'Drawing')
         nb.add(f.outer, text='Drawing')
+        self.tab_frames['drawing'] = f.outer
         self._section(f, 0, 'Dots')
         self._row(f, 1, 'Pen width mm', 'pen_mm', 6)
         ttk.Label(f, text='Stipples').grid(row=2, column=0, sticky='w')
         self.stip_dv = tk.DoubleVar(value=float(core.DEFAULTS['stipples']))
         self._sync_stip_scale()
-        ttk.Scale(f, from_=5000, to=100000, variable=self.stip_dv, orient='horizontal', length=170,
-                  command=self._stip_scale_moved).grid(row=2, column=1, sticky='we')
+        stip = ttk.Scale(f, from_=5000, to=100000, variable=self.stip_dv, orient='horizontal', length=170,
+                         command=self._stip_scale_moved)
+        stip.grid(row=2, column=1, sticky='we')
+        stip.bind('<Double-Button-1>', lambda ev: self.after_idle(lambda: (
+            self.v['stipples'].set(str(core.DEFAULTS['stipples'])), self._sync_stip_scale())))
         e = ttk.Entry(f, textvariable=self.v['stipples'], width=7)
         e.grid(row=2, column=2, sticky='w', padx=4)
         e.bind('<FocusOut>', lambda ev: self._sync_stip_scale())
@@ -581,7 +795,7 @@ class App(tk.Tk):
         ttk.Button(sf, text='Suggest for this paper and pen', command=self._suggest).pack(side='left')
         self.tune_btn = ttk.Button(sf, text='Auto-tune tone', command=self._auto_tune)
         self.tune_btn.pack(side='left', padx=(6, 0))
-        self.suggest_lbl = ttk.Label(sf, text='', foreground='#777')
+        self.suggest_lbl = ttk.Label(sf, text='', style='Hint.TLabel')
         self.suggest_lbl.pack(side='left', padx=6)
 
         self._section(f, 4, 'Tone')
@@ -616,18 +830,19 @@ class App(tk.Tk):
                           'Smooth curves rounds the corners: faster plots (light about 13 %,\n'
                           'strong about 35 %) but 2x / 4x more G-code lines.\n'
                           'More styles: drop a .py file into the styles folder.',
-                  foreground='#777').grid(row=18, column=0, columnspan=3, sticky='w')
+                  style='Hint.TLabel').grid(row=18, column=0, columnspan=3, sticky='w')
 
         self._section(f, 19, 'Colour layers')
         self._row(f, 20, 'Pens, in order', 'pens', 22)
         ttk.Label(f, text='Empty = one pen. e.g. "black, red, blue" or #rrggbb: one drawing and\n'
                           'G-code file per pen, lined up; swap the pen between files.',
-                  foreground='#777').grid(row=21, column=0, columnspan=3, sticky='w')
+                  style='Hint.TLabel').grid(row=21, column=0, columnspan=3, sticky='w')
 
     # ------------------------------------------------------------------ tab: paper & board
     def _tab_board(self, nb):
-        f = self._form(nb)
+        f = self._form(nb, 'Paper')
         nb.add(f.outer, text='Paper & board')
+        self.tab_frames['paper'] = f.outer
         self._section(f, 0, 'Paper')
         ttk.Label(f, text='Size').grid(row=1, column=0, sticky='w')
         ttk.Combobox(f, textvariable=self.v['paper'], width=8, state='readonly',
@@ -665,24 +880,26 @@ class App(tk.Tk):
 
     # ------------------------------------------------------------------ tab: output
     def _tab_output(self, nb):
-        f = self._form(nb)
+        f = self._form(nb, 'Output')
         nb.add(f.outer, text='Output')
-        self._row(f, 0, 'Name', 'name', 26)
-        ttk.Label(f, text='empty = picture name + dots + paper', foreground='#777').grid(
-            row=1, column=1, columnspan=2, sticky='w')
-        for r, (lab, key) in enumerate((('G-code folder', 'gcode_dir'), ('Other files folder', 'out_dir')), 2):
+        self.tab_frames['output'] = f.outer
+        self._section(f, 0, 'Files')
+        self._row(f, 1, 'Name', 'name', 26)
+        ttk.Label(f, text='empty = picture name + dots + paper', style='Hint.TLabel').grid(
+            row=2, column=1, columnspan=2, sticky='w')
+        for r, (lab, key) in enumerate((('G-code folder', 'gcode_dir'), ('Other files folder', 'out_dir')), 3):
             ttk.Label(f, text=lab).grid(row=r, column=0, sticky='w', pady=2)
             ttk.Entry(f, textvariable=self.v[key], width=26).grid(row=r, column=1, sticky='we')
             ttk.Button(f, text='...', width=3, command=lambda k=key: self._browse_dir(k)).grid(
                 row=r, column=2, padx=2)
         ttk.Label(f, text='Other files = SVG, preview, prepared picture, settings.\n'
-                          'Empty = next to the picture.', foreground='#777').grid(
+                          'Empty = next to the picture.', style='Hint.TLabel').grid(
             row=4, column=0, columnspan=3, sticky='w', pady=(4, 0))
 
         # the plotter: kept apart from the settings above (never in presets, projects, gallery)
         cfg = cncjs.load_config()
         self.pl_vars = {k: tk.StringVar(value=cfg[k]) for k in ('share', 'url', 'secret')}
-        ttk.Label(f, text='Plotter', font=BOLD).grid(row=5, column=0, sticky='w', pady=(14, 2))
+        self._section(f, 5, 'Plotter')
         for r, (lab, key, show) in enumerate((('Plotter folder', 'share', ''), ('CNCjs address', 'url', ''),
                                               ('CNCjs secret', 'secret', '•')), 6):
             ttk.Label(f, text=lab).grid(row=r, column=0, sticky='w', pady=2)
@@ -690,7 +907,7 @@ class App(tk.Tk):
         ttk.Label(f, text='Secret = the "secret" line of ~/.cncrc on the Pi. Saved in '
                           f'{os.path.basename(cncjs.CONFIG)} in your home folder, used only to read '
                           'the plotter\'s state. Nothing is sent to the Uno.',
-                  foreground='#777', wraplength=360, justify='left').grid(row=9, column=0, columnspan=3, sticky='w')
+                  style='Hint.TLabel', wraplength=360, justify='left').grid(row=9, column=0, columnspan=3, sticky='w')
         row = ttk.Frame(f)
         row.grid(row=10, column=0, columnspan=3, sticky='w', pady=(4, 0))
         ttk.Button(row, text='Save', command=self._save_plotter).pack(side='left')
@@ -699,9 +916,9 @@ class App(tk.Tk):
         self.send_btn.pack(side='left', padx=4)
         ttk.Button(row, text='Check GRBL $$', command=self._check_grbl).pack(side='left')
         self.follow_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(f, text='Follow the plotter in the Plot simulator', variable=self.follow_var,
+        ttk.Checkbutton(f, text='Follow the plotter in the Simulator view', variable=self.follow_var,
                         command=self._follow_toggled).grid(row=11, column=0, columnspan=3, sticky='w', pady=(4, 0))
-        self.plot_lbl = ttk.Label(f, text='', foreground='#555', wraplength=360, justify='left')
+        self.plot_lbl = ttk.Label(f, text='', style='Hint.TLabel', wraplength=360, justify='left')
         self.plot_lbl.grid(row=12, column=0, columnspan=3, sticky='w')
         self._follow_after = None
 
@@ -764,6 +981,9 @@ class App(tk.Tk):
         win.grab_set()
 
     def _sent(self, res):
+        self._set_link(res)
+        if not isinstance(res, Exception):
+            self._sent_ok = True
         if isinstance(res, Exception):
             self.plot_lbl.configure(text=f'Not sent: {res}')
             messagebox.showerror('Send to plotter', str(res))
@@ -780,6 +1000,7 @@ class App(tk.Tk):
         self._in_background(self._plotter_status, self._grbl_arrived)
 
     def _grbl_arrived(self, res):
+        self._set_link(res)
         if isinstance(res, Exception):
             self.plot_lbl.configure(text=str(res))
             return
@@ -825,6 +1046,7 @@ class App(tk.Tk):
         if not self.follow_var.get():
             return
         self._follow_after = self.after(FOLLOW_MS, self._follow_poll)
+        self._set_link(res)
         if isinstance(res, Exception):
             self.plot_lbl.configure(text=str(res))
             return
@@ -910,17 +1132,35 @@ class App(tk.Tk):
         Without an image the note is shown in the middle."""
         canvas.delete('all')
         cw, ch = canvas_size(canvas)
+        muted = self.pal['muted']
+        self._view.pop(canvas, None)
         if img is None:
-            canvas.create_text(cw / 2, ch / 2, text=note or '', fill='#888', font=('Segoe UI', 11))
+            self._shown.pop(canvas, None)
+            canvas.create_text(cw / 2, ch / 2, text=note or '', fill=muted, font=('Segoe UI', 11))
             return
-        k, w, h = fit_size(img.width, img.height, cw - 20, ch - 30)     # room for the note below
-        small = img.resize((w, h), Image.Resampling.BOX if k < 1 else Image.Resampling.NEAREST)
+        self._shown[canvas] = (img, key, note)
+        z, fx, fy = self._zoom.get(canvas, (1.0, 0.5, 0.5))
+        k0, _, _ = fit_size(img.width, img.height, cw - 20, ch - 30)     # room for the note below
+        k = k0 * z
+        vw, vh = min(img.width, (cw - 20) / k), min(img.height, (ch - 30) / k)   # visible part, image px
+        ix = min(max(fx * img.width - vw / 2, 0), img.width - vw)
+        iy = min(max(fy * img.height - vh / 2, 0), img.height - vh)
+        if z > 1:
+            self._zoom[canvas] = (z, (ix + vw / 2) / img.width, (iy + vh / 2) / img.height)
+            part = img.crop((int(ix), int(iy), int(ix + vw), int(iy + vh)))
+        else:
+            part = img
+        w, h = max(1, int(part.width * k)), max(1, int(part.height * k))
+        small = part.resize((w, h), Image.Resampling.BOX if k < 1 else Image.Resampling.NEAREST)
         self._imgs[key] = ImageTk.PhotoImage(small)
         x0, y0 = (cw - w) / 2, (ch - 20 - h) / 2
-        canvas.create_rectangle(x0 + 3, y0 + 3, x0 + w + 3, y0 + h + 3, fill='#bbbbbb', outline='')  # shadow
+        canvas.create_rectangle(x0 + 3, y0 + 3, x0 + w + 3, y0 + h + 3, fill=self.pal['border'], outline='')
         canvas.create_image(x0, y0, image=self._imgs[key], anchor='nw')
+        self._view[canvas] = (x0, y0, w, h, int(ix), int(iy), part.width, part.height, img.width, img.height)
+        if z > 1:
+            note = f'Zoom x{z:.1f} (drag to move, double-click to fit)   ' + (note or '')
         if note:
-            canvas.create_text(cw - 8, ch - 4, anchor='se', fill='#666', text=note, font=FONT)
+            canvas.create_text(cw - 8, ch - 4, anchor='se', fill=muted, text=note, font=FONT)
 
     def _notify_done(self):
         self.bell()
@@ -1144,7 +1384,11 @@ class App(tk.Tk):
         c.delete('all')
         if self.photo_small is None:
             self._disp = None
-            self._show(c, None, 'pic', 'Open a picture (button at the top left)')
+            if not hasattr(self, 'start_frame'):          # still building the window
+                return
+            self._fill_start_recent()
+            cw, ch = canvas_size(c)
+            c.create_window(cw / 2, ch / 2, window=self.start_frame)
             return
         cw, ch = canvas_size(c)
         img = self._picture_with_cutout()
@@ -1259,7 +1503,7 @@ class App(tk.Tk):
                                            'Drawing tab; see the Quick preview.')
             elif last in core.DETAIL_FACTORS:
                 self._prep_changed()               # detail brushes apply at once
-                self.status.configure(text='Detail stroke added. See "What the dots see".')
+                self.status.configure(text='Detail stroke added. See the Dots view.')
             else:
                 self.status.configure(text='Stroke added. Press "Cut out background" to apply it.')
 
@@ -1364,7 +1608,7 @@ class App(tk.Tk):
         ttk.Combobox(top, textvariable=self.var_kind, values=list(core.VARIANT_KINDS.values()),
                      state='readonly', width=18).pack(side='left', padx=4)
         ttk.Button(top, text='Make variants', command=self._make_variants).pack(side='left')
-        self.var_lbl = ttk.Label(top, foreground='#666')
+        self.var_lbl = ttk.Label(top, style='Hint.TLabel')
         self.var_lbl.pack(side='left', padx=8)
         self.cv_var = tk.Canvas(box, background='#e8e8e8', highlightthickness=0, cursor='hand2')
         self.cv_var.pack(fill='both', expand=True)
@@ -1521,7 +1765,7 @@ class App(tk.Tk):
         c.create_text(x0 + 6, y0 + 6, anchor='nw', text='picture', fill='#0057b7', font=BOLD)
         c.create_text(x0 + w - 6, y0 + 6, anchor='ne', text='drawing, real pen width', fill='#0057b7', font=BOLD)
         c.create_text(cw / 2, y0 + h + 14, text='Drag across the view to move the divider. Same size as on '
-                      'the paper; the grey of the drawing is what the pen gives.', fill='#666', font=FONT)
+                      'the paper; the grey of the drawing is what the pen gives.', fill=self.pal['muted'], font=FONT)
 
     def _paper_changed(self):
         self._draw_board()
@@ -1631,6 +1875,12 @@ class App(tk.Tk):
                     self._idle()
                     self.status.configure(text=f'Internal error while handling "{kind}" - see the console')
         finally:
+            self._ticks += 1
+            if self._ticks % 3 == 0:
+                try:
+                    self._refresh_bars()
+                except Exception:
+                    traceback.print_exc()
             self.after(POLL_MS, self._poll)
 
     def _handle(self, kind, data):
@@ -1717,6 +1967,8 @@ class App(tk.Tk):
             self.eta.configure(text='100 %')
             self._notify_done()
         self._info(result_report(r, s, changed))
+        self._sent_ok = False
+        self._update_cards()
         self._to_gallery(r, prep)
         self.send_btn.configure(state='normal' if 'gcode' in r['files'] else 'disabled')
         self.sim.load(r['P_paper'], r['P_work'], r['paper'],
@@ -1798,7 +2050,7 @@ class App(tk.Tk):
         f = ttk.Frame(nb, padding=8)
         nb.add(f, text='History')
         ttk.Label(f, text='Every change, oldest first. Click a step to go back (or forward) to it.',
-                  foreground='#777', wraplength=360).pack(anchor='w')
+                  style='Hint.TLabel', wraplength=360).pack(anchor='w')
         box = ttk.Frame(f)
         box.pack(fill='both', expand=True, pady=(4, 0))
         self.hist_list = tk.Listbox(box, activestyle='none', font=FONT, exportselection=False)
@@ -1838,7 +2090,7 @@ class App(tk.Tk):
         nb.add(f, text='Gallery')
         self.gal_tab = f
         ttk.Label(f, text='Past drawings, newest first. Pick one to bring its settings back.',
-                  foreground='#777', wraplength=360).pack(anchor='w')
+                  style='Hint.TLabel', wraplength=360).pack(anchor='w')
         box = ttk.Frame(f)
         box.pack(fill='both', expand=True, pady=(4, 0))
         self.gal_list = tk.Listbox(box, activestyle='none', font=FONT, exportselection=False, height=8)
@@ -1849,7 +2101,7 @@ class App(tk.Tk):
         self.gal_list.bind('<<ListboxSelect>>', lambda e: self._gallery_show())
         self.gal_thumb = ttk.Label(f)
         self.gal_thumb.pack(pady=(6, 0))
-        self.gal_text = ttk.Label(f, foreground='#555', wraplength=360, justify='left')
+        self.gal_text = ttk.Label(f, style='Hint.TLabel', wraplength=360, justify='left')
         self.gal_text.pack(anchor='w')
         row = ttk.Frame(f)
         row.pack(fill='x', pady=(4, 0))
@@ -2105,50 +2357,326 @@ class App(tk.Tk):
     def _canvases(self):
         return [self.cv_pic, self.cv_dots, self.cv_quick, self.cv_result, self.cv_board, self.cv_ba]
 
-    def _apply_theme(self, dark, save=False):
-        """Dark mode: the clam theme in dark colours; light mode: back to the normal theme."""
+    # ================================================================== look (ideas 6, 10)
+    def _style(self, p):
+        """The ttk styles in palette p: one clam theme for light and dark."""
         st = ttk.Style(self)
-        if dark:
-            d = DARK
-            st.theme_use('clam')
-            st.configure('.', background=d['bg'], foreground=d['fg'], fieldbackground=d['field'],
-                         bordercolor=d['panel'], lightcolor=d['bg'], darkcolor=d['panel'],
-                         troughcolor=d['panel'], selectbackground=d['select'],
-                         selectforeground=d['fg'], insertcolor=d['fg'])
-            st.configure('TEntry', fieldbackground=d['field'], foreground=d['fg'])
-            st.map('TCombobox', fieldbackground=[('readonly', d['field'])],
-                   foreground=[('readonly', d['fg'])], background=[('readonly', d['bg'])])
-            st.configure('TButton', background=d['field'])
-            st.map('TButton', background=[('active', d['select']), ('disabled', d['bg'])],
-                   foreground=[('disabled', d['muted'])])
-            st.configure('TNotebook', background=d['panel'])
-            st.configure('TNotebook.Tab', background=d['panel'], foreground=d['muted'])
-            st.map('TNotebook.Tab', background=[('selected', d['bg'])],
-                   foreground=[('selected', d['fg'])])
-            st.map('TCheckbutton', background=[('active', d['bg'])])
-            st.map('TRadiobutton', background=[('active', d['bg'])])
-            st.configure('Accent.TButton', foreground=d['accent'])
-            self.option_add('*TCombobox*Listbox.background', d['field'])
-            self.option_add('*TCombobox*Listbox.foreground', d['fg'])
-            for c in self._canvases():
-                c.configure(background=d['board'] if c is self.cv_board else d['canvas'])
-            for _, cv in self._forms:
-                cv.configure(background=d['bg'])
-            self.info.configure(background=d['panel'], foreground=d['fg'], insertbackground=d['fg'])
-            self.recent_menu.configure(background=d['field'], foreground=d['fg'])
-        else:
-            st.theme_use(self._light['theme'])
-            st.configure('Accent.TButton', foreground='#0b4a8b')
-            for c, bg in self._light['canvas'].items():
-                c.configure(background=bg)
-            for _, cv in self._forms:
-                cv.configure(background=self._light['form'])
-            self.info.configure(background=self._light['info'], foreground='black')
-            self.recent_menu.configure(background='SystemMenu', foreground='SystemMenuText')
-        self.sim.set_dark(dark) if hasattr(self.sim, 'set_dark') else None
+        st.theme_use('clam')
+        st.configure('.', background=p['bg'], foreground=p['fg'], fieldbackground=p['field'],
+                     bordercolor=p['border'], lightcolor=p['bg'], darkcolor=p['bg'], troughcolor=p['panel'],
+                     selectbackground=p['select'], selectforeground=p['fg'], insertcolor=p['fg'],
+                     focuscolor=p['accent'], font=FONT)
+        st.configure('TButton', background=p['field'], lightcolor=p['field'], darkcolor=p['field'],
+                     bordercolor=p['border'], padding=(8, 3))
+        st.map('TButton', background=[('disabled', p['bg']), ('pressed', p['select']), ('active', p['hover'])],
+               lightcolor=[('active', p['hover'])], darkcolor=[('active', p['hover'])],
+               foreground=[('disabled', p['muted'])])
+        st.configure('Accent.TButton', background=p['accent'], foreground=p['accent_fg'],
+                     lightcolor=p['accent'], darkcolor=p['accent'], bordercolor=p['accent'],
+                     font=('Segoe UI', 10, 'bold'), padding=(8, 7))
+        st.map('Accent.TButton',
+               background=[('disabled', p['panel']), ('pressed', p['accent_down']), ('active', p['accent_hover'])],
+               lightcolor=[('disabled', p['panel']), ('active', p['accent_hover'])],
+               darkcolor=[('disabled', p['panel']), ('active', p['accent_hover'])],
+               bordercolor=[('disabled', p['border'])], foreground=[('disabled', p['muted'])])
+        st.configure('Link.TButton', background=p['bg'], lightcolor=p['bg'], darkcolor=p['bg'],
+                     bordercolor=p['bg'], foreground=p['heading'], padding=(2, 1), anchor='w')
+        st.map('Link.TButton', background=[('active', p['hover'])], lightcolor=[('active', p['hover'])],
+               darkcolor=[('active', p['hover'])], bordercolor=[('active', p['hover'])])
+        st.configure('TMenubutton', background=p['field'], arrowcolor=p['fg'], padding=(6, 3))
+        st.map('TMenubutton', background=[('active', p['hover'])])
+        st.configure('TEntry', fieldbackground=p['field'], foreground=p['fg'], padding=(4, 2),
+                     lightcolor=p['field'], darkcolor=p['field'])
+        st.map('TEntry', fieldbackground=[('disabled', p['bg'])], foreground=[('disabled', p['muted'])],
+               bordercolor=[('focus', p['accent'])], lightcolor=[('focus', p['accent'])])
+        st.configure('TCombobox', background=p['field'], arrowcolor=p['fg'], padding=(4, 2),
+                     lightcolor=p['field'], darkcolor=p['field'])
+        st.map('TCombobox', fieldbackground=[('readonly', p['field']), ('disabled', p['bg'])],
+               foreground=[('readonly', p['fg']), ('disabled', p['muted'])],
+               background=[('active', p['hover']), ('readonly', p['field'])],
+               selectbackground=[('readonly', p['field'])], selectforeground=[('readonly', p['fg'])],
+               bordercolor=[('focus', p['accent'])], arrowcolor=[('disabled', p['muted'])])
+        for w in ('TCheckbutton', 'TRadiobutton'):
+            st.configure(w, indicatorbackground=p['field'], indicatorforeground=p['accent'],
+                         upperbordercolor=p['border'], lowerbordercolor=p['border'], indicatormargin=(0, 0, 6, 0))
+            st.map(w, background=[('active', p['bg'])],
+                   indicatorbackground=[('pressed', p['hover']), ('disabled', p['bg'])],
+                   indicatorforeground=[('disabled', p['muted'])])
+        st.configure('Horizontal.TScale', background=p['accent'], troughcolor=p['panel'],
+                     bordercolor=p['border'], lightcolor=p['accent'], darkcolor=p['accent'],
+                     sliderlength=12, gripsize=0, arrowsize=14)
+        st.map('Horizontal.TScale', background=[('active', p['accent_hover'])])
+        st.configure('TNotebook', background=p['bg'], bordercolor=p['border'], tabmargins=(0, 4, 0, 0))
+        st.configure('TNotebook.Tab', background=p['panel'], foreground=p['muted'], padding=(7, 3),
+                     bordercolor=p['border'], lightcolor=p['panel'])
+        st.map('TNotebook.Tab', background=[('selected', p['bg']), ('active', p['hover'])],
+               foreground=[('selected', p['fg'])], lightcolor=[('selected', p['accent'])])
+        st.configure('Horizontal.TProgressbar', background=p['accent'], troughcolor=p['panel'],
+                     bordercolor=p['panel'], lightcolor=p['accent'], darkcolor=p['accent'], thickness=8)
+        for o in ('Vertical', 'Horizontal'):
+            st.configure(f'{o}.TScrollbar', background=p['panel'], troughcolor=p['bg'], bordercolor=p['bg'],
+                         arrowcolor=p['muted'], lightcolor=p['panel'], darkcolor=p['panel'])
+            st.map(f'{o}.TScrollbar', background=[('active', p['hover'])])
+        st.configure('TPanedwindow', background=p['panel'])
+        st.configure('Sash', sashthickness=6, gripcount=0, background=p['panel'], lightcolor=p['panel'],
+                     bordercolor=p['panel'])
+        st.configure('TSeparator', background=p['border'])
+        st.configure('Hint.TLabel', foreground=p['muted'])
+        st.configure('Section.TLabel', foreground=p['heading'], font=('Segoe UI', 10, 'bold'))
+        st.configure('Title.TLabel', font=('Segoe UI', 15, 'bold'))
+        st.configure('Status.TFrame', background=p['panel'])
+        st.configure('Status.TLabel', background=p['panel'], foreground=p['muted'])
+        self.option_add('*TCombobox*Listbox.background', p['field'])
+        self.option_add('*TCombobox*Listbox.foreground', p['fg'])
+        self.option_add('*TCombobox*Listbox.selectBackground', p['select'])
+        self.option_add('*TCombobox*Listbox.selectForeground', p['fg'])
+
+    def _apply_theme(self, dark, save=False):
+        """Light or dark look: the ttk styles, then the plain tk widgets by hand."""
+        self.pal = p = DARK if dark else LIGHT
+        self._style(p)
+        self.configure(background=p['bg'])
+        for c in self._canvases():
+            c.configure(background=p['board'] if c is self.cv_board else p['canvas'])
+        for _, cv in self._forms:
+            cv.configure(background=p['bg'])
+        self.info.configure(background=p['info'], foreground=p['fg'], insertbackground=p['fg'])
+        for tag in ('err', 'warn', 'ok'):
+            self.info.tag_configure(tag, foreground=p[tag])
+        for lb in (self.hist_list, self.gal_list):
+            lb.configure(background=p['field'], foreground=p['fg'], selectbackground=p['select'],
+                         selectforeground=p['fg'], highlightthickness=1, highlightbackground=p['border'],
+                         highlightcolor=p['accent'], borderwidth=0)
+        for m in self._all_menus:
+            m.configure(background=p['field'], foreground=p['fg'], activebackground=p['select'],
+                        activeforeground=p['fg'])
+        self.step_bar.configure(background=p['bg'])
+        for w in self.step_bar.winfo_children():
+            w.configure(background=p['bg'], foreground=p['muted'])
+        self.card_row.configure(background=p['bg'])
+        self.palette.configure(background=p['bg'])
+        self._steps_last = None
+        self._refresh_bars()
+        self._palette_refresh()
+        self._update_cards()
+        if hasattr(self.sim, 'set_dark'):
+            self.sim.set_dark(dark)
+        self._history_panel()
+        for redraw in (self._draw_picture, self._draw_dots, self._draw_quick, self._draw_result,
+                       self._draw_ba, self._draw_board):
+            redraw()
         if save:
             self.ui = {**self.ui, 'theme': 'dark' if dark else 'light'}
             ui_prefs.save(self.ui)
+
+    def _palette_refresh(self):
+        """Mark the chosen mouse tool in the palette and name it below."""
+        p, cur = self.pal, self.tool.get()
+        for val, (lab, colour) in self.pal_items.items():
+            lab.configure(background=colour or p['field'], foreground='#ffffff' if colour else p['fg'],
+                          highlightbackground=p['accent'] if val == cur else p['bg'],
+                          highlightcolor=p['accent'] if val == cur else p['bg'])
+        self.tool_lbl.configure(text=next((t for v, _, _, t in TOOLS if v == cur), ''))
+
+    # ================================================================== step bar, status line (2, 8)
+    def _steps_done(self):
+        seen = self._seen_tabs
+        r = self.result
+        return {'picture': self.photo_small is not None,
+                'drawing': str(self.tab_frames['drawing']) in seen or r is not None,
+                'paper': self._safe_state[0] == 'ok' and (str(self.tab_frames['paper']) in seen or r is not None),
+                'generate': r is not None and not r['info']['area_errors'],
+                'send': self._sent_ok}
+
+    def _step_go(self, key):
+        """Click on a step: show its settings tab and the view that goes with it."""
+        tab, view = {'picture': ('picture', self.cv_pic), 'drawing': ('drawing', self.cv_quick),
+                     'paper': ('paper', self.cv_board), 'generate': (None, self.cv_result),
+                     'send': ('output', self.cv_result)}[key]
+        if tab:
+            self.tabs.select(self.tab_frames[tab])
+        self.views.select(view)
+        if key == 'generate':
+            self.go_btn.focus_set()
+
+    def _refresh_bars(self):
+        """Step bar and status line; cheap when nothing changed (called from _poll)."""
+        done = self._steps_done()
+        cur = next((k for k, _ in STEPS if not done[k]), None)
+        state = (tuple(done.values()), cur, id(self.pal))
+        if state != self._steps_last:
+            self._steps_last = state
+            p = self.pal
+            for key, text in STEPS:
+                lab = self.step_items[key]
+                if key == cur:
+                    lab.configure(text=text, background=p['accent'], foreground=p['accent_fg'], font=BOLD)
+                elif done[key]:
+                    lab.configure(text='✓ ' + text, background=p['bg'], foreground=p['heading'], font=FONT)
+                else:
+                    lab.configure(text=text, background=p['bg'], foreground=p['muted'], font=FONT)
+        v = self.v
+        try:
+            style = v['line_style'].get().split('(')[0].strip()
+            left = (f'{v["paper"].get()} {v["orientation"].get()}  ·  margin {v["margin"].get()} mm  ·  '
+                    f'{style}  ·  {v["stipples"].get()} dots' + ('  ·  pens: ' + v['pens'].get()
+                                                                 if v['pens'].get().strip() else ''))
+        except tk.TclError:
+            left = ''
+        mid = (f'Working ... {self.bar["value"] / BAR_MAX:.0%}' if self.busy else 'Ready')
+        status = (left, mid, self._link)
+        if status != self._status_last:
+            self._status_last = status
+            self.sb_left.configure(text=left)
+            self.sb_mid.configure(text=mid)
+            self.sb_link.configure(text=self._link)
+
+    def _set_link(self, res):
+        """Remember what the last talk with CNCjs gave, for the status line."""
+        self._link = ('CNCjs: no answer' if isinstance(res, Exception)
+                      else 'CNCjs: connected (read-only)')
+
+    def _show_steps_help(self):
+        messagebox.showinfo('Getting started', '\n'.join((
+            '1  Picture: open a picture (or drop it on the window), crop it, cut out the background.',
+            '2  Drawing: pick a line style and dots; watch the quick preview.',
+            '3  Paper: paper size, margin and where it hangs on the board.',
+            '4  Generate (F5): computes the line and writes the G-code.',
+            '5  Send: copy the G-code to the plotter (Output tab).',
+            '', 'The bar under the menu shows where you are: click a step to go there.')))
+
+    # ================================================================== result cards (idea 7)
+    def _update_cards(self):
+        p = self.pal
+        r = self.result
+        if r is not None:
+            info = r['info']
+            vals = {'time': f'{info["estimated_plot_min"]} min', 'line': f'{info["line_length_m"]} m',
+                    'jumps': f'{info["long_jumps"]}'}
+        else:
+            vals = {'time': '—', 'line': '—', 'jumps': '—'}
+        kind = self._safe_state[0]
+        vals['board'] = {'ok': '✓ Safe', 'warn': '! Check', 'err': '✗ Not safe'}[kind]
+        for key, (box, t, v) in self.cards.items():
+            if key == 'board':
+                bg, fg = p[kind + '_bg'], p[kind]
+            else:
+                bg, fg = p['field'], p['fg']
+            box.configure(background=bg, highlightbackground=p['border'])
+            t.configure(background=bg, foreground=p['muted'] if key != 'board' else fg)
+            v.configure(background=bg, foreground=fg, text=vals[key])
+
+    # ================================================================== zoom and pan (idea 9)
+    def _zoomable(self):
+        return (self.cv_dots, self.cv_quick, self.cv_result)
+
+    def _zoom_target(self, canvas):
+        if canvas is not None:
+            return canvas
+        cur = self.views.select()
+        return next((c for c in self._zoomable() if str(c) == cur), None)
+
+    def _redraw_shown(self, canvas):
+        if canvas in self._shown:
+            self._show(canvas, *self._shown[canvas])
+
+    def _zoom_by(self, k, canvas=None, at=None):
+        """Zoom the view by k; at = (fx, fy) image fraction that stays where it is."""
+        c = self._zoom_target(canvas)
+        if c is None:
+            self.status.configure(text='Zoom works on the Dots, Preview and Result views.')
+            return
+        z, fx, fy = self._zoom.get(c, (1.0, 0.5, 0.5))
+        nz = min(max(z * k, 1.0), ZOOM_MAX)
+        if at is not None and nz != z:
+            fx = at[0] + (fx - at[0]) * z / nz
+            fy = at[1] + (fy - at[1]) * z / nz
+        self._zoom[c] = (nz, fx, fy)
+        self._redraw_shown(c)
+
+    def _zoom_fit(self, canvas):
+        c = self._zoom_target(canvas)
+        if c is not None:
+            self._zoom.pop(c, None)
+            self._redraw_shown(c)
+
+    def _to_fraction(self, c, x, y):
+        """Canvas point -> image fraction (0..1) in the zoomed view, or None."""
+        v = self._view.get(c)
+        if v is None:
+            return None
+        x0, y0, w, h, ix, iy, vw, vh, iw, ih = v
+        return (ix + (x - x0) / w * vw) / iw, (iy + (y - y0) / h * vh) / ih
+
+    def _wheel_zoom(self, c, e):
+        self._zoom_by(ZOOM_STEP if e.delta > 0 else 1 / ZOOM_STEP, c, self._to_fraction(c, e.x, e.y))
+
+    def _pan_start(self, c, e):
+        z, fx, fy = self._zoom.get(c, (1.0, 0.5, 0.5))
+        self._pan = (c, e.x, e.y, fx, fy) if z > 1 else None
+
+    def _pan_move(self, c, e):
+        if not self._pan or self._pan[0] is not c or c not in self._view:
+            return
+        _, sx, sy, fx, fy = self._pan
+        x0, y0, w, h, ix, iy, vw, vh, iw, ih = self._view[c]
+        z = self._zoom[c][0]
+        self._zoom[c] = (z, fx - (e.x - sx) / w * vw / iw, fy - (e.y - sy) / h * vh / ih)
+        self._redraw_shown(c)
+
+    # ================================================================== start screen (idea 12)
+    def _start_screen(self):
+        f = ttk.Frame(self.cv_pic, padding=24)
+        ttk.Label(f, text='Start a drawing', style='Title.TLabel').pack(anchor='w')
+        ttk.Label(f, text='Open a photo, or start from a blank page for the pattern-art styles.',
+                  style='Hint.TLabel').pack(anchor='w', pady=(2, 12))
+        row = ttk.Frame(f)
+        row.pack(anchor='w')
+        ttk.Button(row, text='Open picture...', style='Accent.TButton', command=self._browse_image).pack(side='left')
+        ttk.Button(row, text='Blank page', command=self._blank_page).pack(side='left', padx=6, fill='y')
+        ttk.Button(row, text='Open project...', command=self._open_project).pack(side='left', fill='y')
+        ttk.Label(f, text='Recent', style='Section.TLabel').pack(anchor='w', pady=(16, 2))
+        self.start_recent = ttk.Frame(f)
+        self.start_recent.pack(anchor='w', fill='x')
+        ttk.Label(f, text='Tip: drop a picture or a .tspart project anywhere on this window.',
+                  style='Hint.TLabel').pack(anchor='w', pady=(14, 0))
+        self.start_frame = f
+        self._start_recent_shown = None
+
+    def _fill_start_recent(self):
+        recent = tuple(p for p in self.ui['recent'] if os.path.isfile(p))[:START_RECENT]
+        if recent == self._start_recent_shown:
+            return
+        self._start_recent_shown = recent
+        for w in self.start_recent.winfo_children():
+            w.destroy()
+        if not recent:
+            ttk.Label(self.start_recent, text='(nothing yet)', style='Hint.TLabel').pack(anchor='w')
+        for p in recent:
+            ttk.Button(self.start_recent, text=f'{os.path.basename(p)}    {os.path.dirname(p)}',
+                       style='Link.TButton', command=lambda p=p: self._open_any(p)).pack(anchor='w', fill='x')
+
+    # ================================================================== window (idea 11)
+    def _reset_layout(self):
+        self.body.sashpos(0, self.left_width)
+        self.ui = {**self.ui, 'sash': 0}
+        ui_prefs.save(self.ui)
+
+    def _window_prefs(self):
+        zoomed = self.state() == 'zoomed'
+        ui = {**self.ui, 'zoomed': zoomed, 'sash': int(self.body.sashpos(0))}
+        if not zoomed and self.state() == 'normal':
+            ui['geometry'] = self.geometry()
+        return ui
+
+    def _close(self):
+        """Remember the window size, place and panel width, then close."""
+        try:
+            self.ui = self._window_prefs()
+            ui_prefs.save(self.ui)
+        except tk.TclError:
+            pass
+        self.destroy()
 
     # ================================================================== recent files, drop
     def _remember(self, path):
@@ -2199,15 +2727,18 @@ class App(tk.Tk):
         if self.result is not None:
             errors = self.result['info']['area_errors']
             if errors:
-                self.safe_lbl.configure(text='NOT SAFE: the last export leaves the drawing area '
-                                             '(no G-code written).', foreground=ERR_COLOUR)
+                self._safe('err', 'NOT SAFE: the last export leaves the drawing area (no G-code written).')
                 return
         if paper_inside:
-            self.safe_lbl.configure(text='Safe to plot: the paper is inside the firmware drawing area.',
-                                    foreground=OK_COLOUR)
+            self._safe('ok', 'Safe to plot: the paper is inside the firmware drawing area.')
         else:
-            self.safe_lbl.configure(text='Paper sticks out of the drawing area: a line near its edge '
-                                         'would be refused. Move or shrink it.', foreground=WARN_COLOUR)
+            self._safe('warn', 'Paper sticks out of the drawing area: a line near its edge '
+                               'would be refused. Move or shrink it.')
+
+    def _safe(self, kind, text):
+        self._safe_state = (kind, text)
+        self.safe_lbl.configure(text=text, foreground=self.pal[kind])
+        self._update_cards()
 
     def _draw_board(self):
         """To-scale sketch in machine coordinates (0,0 = left motor): motors, firmware drawing
@@ -2225,7 +2756,7 @@ class App(tk.Tk):
         except Exception as e:
             c.create_text(cw / 2, ch / 2, text=f'Check the number fields\n{e}', fill=ERR_COLOUR,
                           justify='center')
-            self.safe_lbl.configure(text=f'Cannot check plot safety: {e}', foreground=ERR_COLOUR)
+            self._safe('err', f'Cannot check plot safety: {e}')
             return
         px0 = s['paper_center_x'] - pw / 2 + m28 / 2      # paper top-left corner
         py0 = s['paper_top_y'] + m29
