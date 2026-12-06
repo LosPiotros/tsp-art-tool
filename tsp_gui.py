@@ -17,13 +17,16 @@ import time
 import tkinter as tk
 import traceback
 from concurrent.futures import ThreadPoolExecutor
-from tkinter import filedialog, messagebox, simpledialog, ttk
+from tkinter import filedialog, ttk
+from tkinter import messagebox as _messagebox
+from tkinter import simpledialog as _simpledialog
 
 from PIL import Image, ImageTk
 
 import borders
 import cncjs
 import gallery
+import i18n
 import plot_sim
 import project_file
 import tips
@@ -31,6 +34,7 @@ import tsp_core as core
 import ui_prefs
 import win_drop
 from history import History, Ref, describe_change
+from i18n import T
 from machine import GRBL_KEYS, MachineConfig, grbl_differences
 
 HOME = os.path.expanduser('~')
@@ -43,9 +47,13 @@ LEFT_MIN, LEFT_MAX = 410, 560    # settings panel width in px
 FOLLOW_MS = 3000             # how often 'Follow the plotter' asks CNCjs
 TITLE = 'TSP art for the polargraph'
 # settings shown in a drop-down by a readable label but stored as a short key
-LABELLED = {'start_at': core.ENDPOINTS, 'end_at': core.ENDPOINTS, 'line_style': core.LINE_STYLE_LABELS,
+BASE_LABELLED = {'start_at': core.ENDPOINTS, 'end_at': core.ENDPOINTS, 'line_style': core.LINE_STYLE_LABELS,
             'line_style2': core.LINE_STYLE2_LABELS,
             'smooth': core.SMOOTH_LABELS, 'tone_model': core.TONE_LABELS, 'border': borders.LABELS}
+LABELLED = dict(BASE_LABELLED)   # the labels in the window's language (set when the window opens)
+# dialogs with their title and message in the window's language
+messagebox = i18n.Dialogs(_messagebox)
+simpledialog = i18n.Dialogs(_simpledialog)
 TONE_KEYS = ('soft', 'brightness', 'contrast', 'sharpen', 'black', 'white')  # picture tone sliders
 # settings that move the line on the board: a result needs Re-export after a change
 PLACEMENT_KEYS = ('paper', 'orientation', 'custom_w', 'custom_h', 'margin', 'paper_center_x',
@@ -240,24 +248,27 @@ def result_report(r, s, changed=()):
         parts += [(' - ' + e + '\n', 'err') for e in info['area_errors']]
         parts.append(('Move or shrink the paper (Paper & board tab), then press Re-export.\n', 'err'))
         if r.get('gcode_path') and os.path.isfile(r['gcode_path']):
-            parts.append((f'Note: {r["gcode_path"]} is from an earlier export, not this one.\n', 'err'))
+            parts.append((T('Note: {path} is from an earlier export, not this one.').format(
+                path=r['gcode_path']) + '\n', 'err'))
     else:
         parts.append(('Inside the firmware drawing area.\n', 'ok'))
     parts += [(' - ' + w + '\n', 'warn') for w in info['area_warnings']]
     if changed:
-        parts.append((f'Note: {", ".join(changed)} changed since the line was computed - '
-                      'press Generate to apply those.\n', 'warn'))
+        parts.append((T('Note: {names} changed since the line was computed - press Generate to apply '
+                        'those.').format(names=', '.join(changed)) + '\n', 'warn'))
     detail = 'detail' if s['line_style'] in core.PATTERN_STYLES else 'dots'
-    parts.append((f'{info["stipples"]:,} {detail}, drawing {info["drawing_size_mm"]} mm on {info["paper_mm"]}. '
-                  f'Line {info["line_length_m"]} m, longest jump {info["longest_jump_mm"]} mm, '
-                  f'{info["long_jumps"]} long jumps ({info["long_jumps_m"]} m, red in the Result view). '
-                  f'Starts at {info["start_point"]}, ends at {info["end_point"]}.\n'
-                  f'Estimated plot time: about {info["estimated_plot_min"]} min at F{s["feed"]:.0f} '
-                  '(real plots usually take somewhat longer).\n', None))
+    parts.append((T('{n} {what}, drawing {size} mm on {paper}. Line {m} m, longest jump {j} mm, {k} long jumps '
+                    '({km} m, red in the Result view). Starts at {a}, ends at {b}.').format(
+                        n=f'{info["stipples"]:,}', what=T(detail), size=info['drawing_size_mm'],
+                        paper=info['paper_mm'], m=info['line_length_m'], j=info['longest_jump_mm'],
+                        k=info['long_jumps'], km=info['long_jumps_m'], a=info['start_point'],
+                        b=info['end_point']) + '\n'
+                  + T('Estimated plot time: about {t} min at F{f} (real plots usually take somewhat '
+                      'longer).').format(t=info['estimated_plot_min'], f=f'{s["feed"]:.0f}') + '\n', None))
     if info.get('pens'):
-        parts.append((f'Colour layers, one G-code file per pen, in this order: {info["pens"]}. '
-                      'Plot them one after the other without moving the paper; change the pen at '
-                      'the pause at the start of each file. Times and line are for all pens.\n', 'warn'))
+        parts.append((T('Colour layers, one G-code file per pen, in this order: {pens}. Plot them one after '
+                        'the other without moving the paper; change the pen at the pause at the start of each '
+                        'file. Times and line are for all pens.').format(pens=info['pens']) + '\n', 'warn'))
     parts += [(f'  {p}\n', None) for p in r['files'].values()]
     return parts
 
@@ -288,6 +299,10 @@ class App(tk.Tk):
         super().__init__()
         self.title(TITLE)
         self.ui = ui_prefs.load()        # recent files, theme, language, window size, folds
+        i18n.set_language(self.ui.get('language', 'en'))          # Polish interface (idea 13)
+        global LABELLED
+        LABELLED = {k: i18n.labelled(table) for k, table in BASE_LABELLED.items()}
+        self.title(TITLE)
         self.geometry(window_geometry(self.ui.get('geometry', ''), self.winfo_screenwidth(),
                                       self.winfo_screenheight()))
         self.minsize(1100, 720)
@@ -337,7 +352,7 @@ class App(tk.Tk):
         self.brush = tk.DoubleVar(value=3.0)
 
         self._safe_state = ('ok', '')    # for the Board card: ok / warn / err
-        self._link = 'CNCjs: not checked yet'
+        self._link = T('CNCjs: not checked yet')
         self._sent_ok = False
         self._ticks = 0
         self._build()
@@ -351,8 +366,12 @@ class App(tk.Tk):
         for seq in ('<Control-y>', '<Control-Y>', '<Control-Shift-Z>', '<Control-Shift-z>'):
             self.bind_all(seq, lambda e: self._redo())
         self._bind_keys()
+        i18n.translate_tree(self)
+        for w in (self.status, self.safe_lbl, self.plot_lbl, self.suggest_lbl, self.eta, self.var_lbl,
+                  self.tool_lbl, self.sim.play_btn, self.sim.label):
+            i18n.translating(w)
         var_keys = {str(var): k for k, var in list(self.v.items()) + list(self.pv.items())}
-        tips.attach_all(self, var_keys, tool_var=self.tool)
+        tips.attach_all(self, var_keys, translate=T, tool_var=self.tool)
         self._apply_theme(self.ui.get('theme') == 'dark')
         self._restore_folds()
         self._palette_refresh()
@@ -368,6 +387,11 @@ class App(tk.Tk):
         last = self.v['image'].get()
         if last and os.path.isfile(last):
             self.after(300, lambda: self._open_picture(last))
+
+    def title(self, string=None):
+        """The window title, in the window's language."""
+        return super().title(string if string is None else T(TITLE) + string[len(TITLE):]
+                             if string.startswith(TITLE) else T(string))
 
     # ================================================================== layout
     def _build(self):
@@ -437,6 +461,7 @@ class App(tk.Tk):
         self._tab_history(tabs)
         self._tab_gallery(tabs)
         tabs.bind('<<NotebookTabChanged>>', lambda e: self._seen_tabs.add(tabs.select()), add='+')
+        i18n.translate_tree(left)        # (Polish texts are longer: translate before measuring)
         # the panel is as wide as the widest settings tab needs (fonts and Windows scaling differ)
         self.update_idletasks()
         outers = {str(f.outer) for f, _ in self._forms}
@@ -518,7 +543,7 @@ class App(tk.Tk):
         ttk.Label(zf, text='Zoom', style='Hint.TLabel').pack(side='left', padx=(0, 4))
         ttk.Button(zf, text='−', width=3, command=lambda: self._zoom_by(1 / ZOOM_STEP)).pack(side='left')
         ttk.Button(zf, text='+', width=3, command=lambda: self._zoom_by(ZOOM_STEP)).pack(side='left', padx=2)
-        ttk.Button(zf, text='Fit', width=4, command=lambda: self._zoom_fit(None)).pack(side='left')
+        ttk.Button(zf, text='Fit', command=lambda: self._zoom_fit(None)).pack(side='left')
 
         self.info = tk.Text(right, height=5, wrap='word', relief='flat', font=FONT, padx=8, pady=6,
                             highlightthickness=0)
@@ -582,6 +607,12 @@ class App(tk.Tk):
         vm.add_checkbutton(label='Dark mode', variable=self.dark_var,
                            command=lambda: self._apply_theme(self.dark_var.get(), save=True))
         vm.add_command(label='Reset the panel width', command=self._reset_layout)
+        lm = tk.Menu(vm, tearoff=False)
+        self.lang_var = tk.StringVar(value=i18n.LANG)
+        for code, name in i18n.LANGUAGES.items():
+            lm.add_radiobutton(label=name, value=code, variable=self.lang_var,
+                               command=lambda: self._set_language(self.lang_var.get()))
+        vm.add_cascade(label='Language', menu=lm)
         hm = tk.Menu(mb, tearoff=False)
         hm.add_command(label='Getting started', command=self._show_steps_help)
         hm.add_command(label='Keyboard shortcuts', command=self._show_keys)
@@ -589,7 +620,7 @@ class App(tk.Tk):
             mb.add_cascade(label=label, menu=menu)
         self.configure(menu=mb)
         self.menubar = mb
-        self._all_menus = [fm, em, dm, vm, hm, self.recent_menu, self.preset_menu]
+        self._all_menus = [fm, em, dm, vm, hm, lm, self.recent_menu, self.preset_menu]
 
     def _form(self, parent, name=''):
         """A settings page that scrolls when it is taller than the window (so Generate below the
@@ -641,7 +672,7 @@ class App(tk.Tk):
 
     def _section(self, f, r, text):
         """A section heading; click it to fold the rows under it away (idea 4)."""
-        lab = ttk.Label(f, text='▾  ' + text, style='Section.TLabel', cursor='hand2')
+        lab = ttk.Label(f, text='▾  ' + T(text), style='Section.TLabel', cursor='hand2')
         lab.grid(row=r, column=0, columnspan=3, sticky='w', pady=(10, 3))
         lab.bind('<Button-1>', lambda e: self._fold(f, r))
         f.sections[r] = [lab, text, None]
@@ -655,12 +686,12 @@ class App(tk.Tk):
             for w in hidden:
                 w.grid_remove()
             f.sections[r][2] = hidden
-            lab.configure(text='▸  ' + text)
+            lab.configure(text='▸  ' + T(text))
         else:
             for w in hidden:
                 w.grid()
             f.sections[r][2] = None
-            lab.configure(text='▾  ' + text)
+            lab.configure(text='▾  ' + T(text))
         if save:
             self.ui = {**self.ui, 'folded': self._folded_names()}
             ui_prefs.save(self.ui)
@@ -732,7 +763,7 @@ class App(tk.Tk):
                            highlightthickness=2, borderwidth=0, pady=3)
             lab.pack(side='left', padx=(0, 3))
             lab.bind('<Button-1>', lambda e, v=val: self.tool.set(v))
-            tips.Tooltip(lab, text + '\n\n' + tips.TIPS.get('tool:' + val, ''))
+            tips.Tooltip(lab, T(text) + '\n\n' + T(tips.TIPS.get('tool:' + val, '')))
             self.pal_items[val] = (lab, colour)
         self.tool_lbl = ttk.Label(f, text='', font=BOLD)
         self.tool_lbl.grid(row=5, column=0, columnspan=3, sticky='w', pady=(2, 2))
@@ -904,9 +935,9 @@ class App(tk.Tk):
                                               ('CNCjs secret', 'secret', '•')), 6):
             ttk.Label(f, text=lab).grid(row=r, column=0, sticky='w', pady=2)
             ttk.Entry(f, textvariable=self.pl_vars[key], width=26, show=show).grid(row=r, column=1, sticky='we')
-        ttk.Label(f, text='Secret = the "secret" line of ~/.cncrc on the Pi. Saved in '
-                          f'{os.path.basename(cncjs.CONFIG)} in your home folder, used only to read '
-                          'the plotter\'s state. Nothing is sent to the Uno.',
+        ttk.Label(f, text=T('Secret = the "secret" line of ~/.cncrc on the Pi. Saved in {file} in your '
+                            'home folder, used only to read the plotter\'s state. Nothing is sent to the '
+                            'Uno.').format(file=os.path.basename(cncjs.CONFIG)),
                   style='Hint.TLabel', wraplength=360, justify='left').grid(row=9, column=0, columnspan=3, sticky='w')
         row = ttk.Frame(f)
         row.grid(row=10, column=0, columnspan=3, sticky='w', pady=(4, 0))
@@ -931,7 +962,7 @@ class App(tk.Tk):
             cncjs.save_config(self._plotter_cfg())
             self.plot_lbl.configure(text='Plotter connection saved.')
         except OSError as e:
-            self.plot_lbl.configure(text=f'Could not save: {e}')
+            self.plot_lbl.configure(text=T('Could not save: {e}').format(e=e))
 
     def _in_background(self, job, done):
         """Run job() on a worker thread (the network can be slow); done(result_or_error) back here."""
@@ -985,11 +1016,11 @@ class App(tk.Tk):
         if not isinstance(res, Exception):
             self._sent_ok = True
         if isinstance(res, Exception):
-            self.plot_lbl.configure(text=f'Not sent: {res}')
+            self.plot_lbl.configure(text=T('Not sent: {e}').format(e=res))
             messagebox.showerror('Send to plotter', str(res))
         else:
-            self.plot_lbl.configure(text=f'On the plotter: {res}. Load it in CNCjs.')
-            self.status.configure(text=f'Sent to the plotter: {os.path.basename(res)}')
+            self.plot_lbl.configure(text=T('On the plotter: {name}. Load it in CNCjs.').format(name=res))
+            self.status.configure(text=T('Sent to the plotter: {name}').format(name=os.path.basename(res)))
 
     def _plotter_status(self):
         cfg = self._plotter_cfg()
@@ -1012,18 +1043,19 @@ class App(tk.Tk):
         try:
             s = self._settings()
         except ValueError as e:
-            self.plot_lbl.configure(text=f'Check the settings first: {e}')
+            self.plot_lbl.configure(text=T('Check the settings first: {e}').format(e=e))
             return
         diffs = grbl_differences(values, s)
         if not diffs:
             self.plot_lbl.configure(text='The settings match GRBL ($28, $29, $120, $11, $110/$111).')
             return
-        lines = [f'{lab}: tool {mine:g}, GRBL {theirs:g}' for lab, mine, theirs in diffs]
-        self.plot_lbl.configure(text='Differs from GRBL:\n' + '\n'.join(lines))
+        lines = [T('{lab}: tool {mine}, GRBL {theirs}').format(lab=lab, mine=f'{mine:g}', theirs=f'{theirs:g}')
+                 for lab, mine, theirs in diffs]
+        self.plot_lbl.configure(text=T('Differs from GRBL:') + '\n' + '\n'.join(lines))
         adopt = {k: values[n] for k, n in GRBL_KEYS.items() if n in values and
                  abs(float(s[k]) - values[n]) > 1e-6}
-        if adopt and messagebox.askyesno('GRBL settings', '\n'.join(lines) + '\n\nUse the GRBL values '
-                                         'in the tool? (Nothing is changed on the plotter.)'):
+        if adopt and messagebox.askyesno('GRBL settings', '\n'.join(lines) + '\n\n' + T(
+                'Use the GRBL values in the tool? (Nothing is changed on the plotter.)')):
             self._apply({k: f'{val:g}' for k, val in adopt.items()})
             self.plot_lbl.configure(text='Now using the GRBL values: ' + ', '.join(
                 f'${GRBL_KEYS[k]}={val:g}' for k, val in adopt.items()))
@@ -1054,8 +1086,9 @@ class App(tk.Tk):
         if p is None:
             self.plot_lbl.configure(text='The plotter has no G-code loaded.')
             return
-        text = (f'Plotter: {p["name"]} line {p["received"]:,} of {p["total"]:,} ({p["fraction"]:.0%}), '
-                f'{p["state"] or p["machine"]}, {nice_time(p["remaining_s"])} left')
+        text = T('Plotter: {name} line {rec} of {tot} ({frac}), {state}, {left} left').format(
+            name=p['name'], rec=f'{p["received"]:,}', tot=f'{p["total"]:,}', frac=f'{p["fraction"]:.0%}',
+            state=p['state'] or p['machine'], left=nice_time(p['remaining_s']))
         self.plot_lbl.configure(text=text)
         mine = self.result['files'].get('gcode') if self.result else None
         if mine and os.path.basename(mine) == os.path.basename(p['name']):
@@ -1066,7 +1099,7 @@ class App(tk.Tk):
         self.info.configure(state='normal')
         self.info.delete('1.0', 'end')
         for text, tag in parts:
-            self.info.insert('end', text, tag)
+            self.info.insert('end', T(text), tag)
         self.info.configure(state='disabled')
 
     def _settings(self):
@@ -1136,8 +1169,9 @@ class App(tk.Tk):
         self._view.pop(canvas, None)
         if img is None:
             self._shown.pop(canvas, None)
-            canvas.create_text(cw / 2, ch / 2, text=note or '', fill=muted, font=('Segoe UI', 11))
+            canvas.create_text(cw / 2, ch / 2, text=T(note) or '', fill=muted, font=('Segoe UI', 11))
             return
+        note = T(note)
         self._shown[canvas] = (img, key, note)
         z, fx, fy = self._zoom.get(canvas, (1.0, 0.5, 0.5))
         k0, _, _ = fit_size(img.width, img.height, cw - 20, ch - 30)     # room for the note below
@@ -1158,7 +1192,7 @@ class App(tk.Tk):
         canvas.create_image(x0, y0, image=self._imgs[key], anchor='nw')
         self._view[canvas] = (x0, y0, w, h, int(ix), int(iy), part.width, part.height, img.width, img.height)
         if z > 1:
-            note = f'Zoom x{z:.1f} (drag to move, double-click to fit)   ' + (note or '')
+            note = T('Zoom x{z} (drag to move, double-click to fit)   ').format(z=f'{z:.1f}') + (note or '')
         if note:
             canvas.create_text(cw - 8, ch - 4, anchor='se', fill=muted, text=note, font=FONT)
 
@@ -1194,7 +1228,7 @@ class App(tk.Tk):
         vals = {k: core.DEFAULTS[k] for k in PRESET_KEYS if k not in ('out_dir', 'gcode_dir')}
         vals.update(with_one_speed(p))
         self._apply(vals)
-        self.status.configure(text=f'Preset "{name}" loaded')
+        self.status.configure(text=T('Preset "{name}" loaded').format(name=name))
 
     def _preset_save(self):
         try:
@@ -1215,7 +1249,7 @@ class App(tk.Tk):
         write_user_presets(user)
         self._refresh_presets()
         self.preset_cb.set(name)
-        self.status.configure(text=f'Preset "{name}" saved')
+        self.status.configure(text=T('Preset "{name}" saved').format(name=name))
 
     def _preset_delete(self):
         name = self.preset_cb.get()
@@ -1273,7 +1307,7 @@ class App(tk.Tk):
         try:
             s = self._settings()
         except ValueError as e:
-            self.status.configure(text=f'Blank page: {e}')
+            self.status.configure(text=T('Blank page: {e}').format(e=e))
             return
         folder = os.path.join(HOME, '.tsp_gui_blank')
         os.makedirs(folder, exist_ok=True)
@@ -1320,7 +1354,7 @@ class App(tk.Tk):
         try:
             aspect = core.drawing_aspect(self._settings())
         except ValueError as e:
-            self.status.configure(text=f'Auto-crop: {e}')
+            self.status.configure(text=T('Auto-crop: {e}').format(e=e))
             return
         if self.faces_gen != self.pic_gen or not self.prep['faces']:
             self.faces_gen = self.pic_gen
@@ -1334,15 +1368,15 @@ class App(tk.Tk):
             box, what = self.prep['box'], 'the Subject box'
         if box is None:
             why = core.face_detector_status()
-            self.status.configure(text='Auto-crop: no face found' + (f' ({why})' if why else '')
-                                  + '. Cut out the background or drag a Subject box first.')
+            self.status.configure(text=T('Auto-crop: no face found{why}. Cut out the background or drag a '
+                                         'Subject box first.').format(why=f' ({why})' if why else ''))
             return
         W, H = self.photo_small.size
         self.prep['crop'] = core.auto_crop(box, W, H, aspect, face=face)
         self._prep_changed()
         self._checkpoint()
-        self.status.configure(text=f'Cropped round {what} to the shape of the paper. '
-                                   'Drag a new crop to change it, or Reset crop.')
+        self.status.configure(text=T('Cropped round {what} to the shape of the paper. Drag a new crop to '
+                                     'change it, or Reset crop.').format(what=T(what)))
 
     def _reset_crop(self):
         self.prep['crop'] = None
@@ -1357,8 +1391,10 @@ class App(tk.Tk):
             self.prep['faces'] = core.find_faces(self.photo_small)
             n = len(self.prep['faces'])
             why = core.face_detector_status()
-            self.status.configure(text=why or (f'Face-aware detail: {n} face{"" if n == 1 else "s"} found.'
-                                               if n else 'Face-aware detail: no face found in this picture.'))
+            found = (T('Face-aware detail: 1 face found.') if n == 1 else
+                     T('Face-aware detail: {n} faces found.').format(n=n) if n else
+                     T('Face-aware detail: no face found in this picture.'))
+            self.status.configure(text=why or found)
         try:
             snap = self._prep_snapshot()
             self.prepared_small = core.prepare(self.photo_small, snap, self.mask)
@@ -1367,7 +1403,7 @@ class App(tk.Tk):
             self.prepared_rgb_small = (core.prepare_rgb(self.photo_small, snap, self.mask)
                                        if self.v['pens'].get().strip() else None)
         except Exception as e:
-            self.status.configure(text=f'Picture: {e}')
+            self.status.configure(text=T('Picture: {e}').format(e=e))
             return
         self._draw_picture()
         self._draw_dots()
@@ -1536,7 +1572,7 @@ class App(tk.Tk):
         try:
             img = core.density_view(self.prepared_small, self._settings(), detail_map=self.detail_small)
         except Exception as e:
-            self._show(self.cv_dots, None, 'dots', f'No dots view: {e}')
+            self._show(self.cv_dots, None, 'dots', T('No dots view: {e}').format(e=e))
             return
         self._show(self.cv_dots, img, 'dots', 'Black = most dots, white = no dots')
 
@@ -1591,12 +1627,12 @@ class App(tk.Tk):
             return
         img, n, key = self.quick
         if img is None:
-            self._show(self.cv_quick, None, 'quick', f'No quick preview: {n}')
+            self._show(self.cv_quick, None, 'quick', T('No quick preview: {e}').format(e=n))
         elif key == 'draft':
-            self._show(self.cv_quick, img, 'quick', f'Draft with {n:,} dots while you adjust ...')
+            self._show(self.cv_quick, img, 'quick', T('Draft with {n} dots while you adjust ...').format(n=f'{n:,}'))
         else:
             self._show(self.cv_quick, img, 'quick',
-                       f'Rough preview with {n:,} dots on the paper - Generate makes the real one')
+                       T('Rough preview with {n} dots on the paper - Generate makes the real one').format(n=f'{n:,}'))
 
     # ------------------------------------------------------------------ variants (39)
     def _variants_view(self, parent):
@@ -1641,7 +1677,7 @@ class App(tk.Tk):
         job, gray, dmap, rmap = self.var_job, self.prepared_small, self.detail_small, self.region_small
         self.var_items = [{'field': f, 'value': val, 'caption': self._variant_caption(f, val),
                            'img': None, 'note': 'working ...'} for f, val, _ in todo]
-        self.var_lbl.configure(text=f'Making {len(todo)} previews on {VARIANT_THREADS} threads ...')
+        self.var_lbl.configure(text=T('Making {n} previews on {k} threads ...').format(n=len(todo), k=VARIANT_THREADS))
         self.var_t0 = time.time()
         self._draw_variants()
 
@@ -1667,8 +1703,8 @@ class App(tk.Tk):
             return
         self.var_items[i].update(img=img, note=note)
         if all(it['img'] is not None or it['note'] != 'working ...' for it in self.var_items):
-            self.var_lbl.configure(text=f'{len(self.var_items)} previews in '
-                                        f'{nice_time(time.time() - self.var_t0)}. Click one to use it.')
+            self.var_lbl.configure(text=T('{n} previews in {t}. Click one to use it.').format(
+                n=len(self.var_items), t=nice_time(time.time() - self.var_t0)))
         self._draw_variants()
 
     def _draw_variants(self):
@@ -1715,7 +1751,7 @@ class App(tk.Tk):
                 it = self.var_items[i]
                 f, val = it['field'], it['value']
                 self.v[f].set(self._variant_caption(f, val) if f in LABELLED else f'{val:g}')
-                self.status.configure(text=f'Using {it["caption"]}')
+                self.status.configure(text=T('Using {x}').format(x=it['caption']))
                 self._draw_variants()
                 return
 
@@ -1911,7 +1947,7 @@ class App(tk.Tk):
         self.bar['value'] = f * BAR_MAX
         self.status.configure(text=text)
         elapsed = time.time() - self.t_start
-        left = f' - about {nice_time(elapsed / f - elapsed)} left' if f > 0.08 else ''   # early guesses jump
+        left = T(' - about {t} left').format(t=nice_time(elapsed / f - elapsed)) if f > 0.08 else ''   # early guesses jump
         self.eta.configure(text=f'{f * 100:.0f} %{left}')
 
     def _cutout_done(self, kind, gen, payload):
@@ -1962,7 +1998,7 @@ class App(tk.Tk):
         if reexport:
             self.status.configure(text='Re-exported with the current paper, placement and machine settings')
         else:
-            self.status.configure(text=f'Done in {nice_time(time.time() - self.t_start)}'
+            self.status.configure(text=T('Done in {t}').format(t=nice_time(time.time() - self.t_start))
                                   + (f'. {self.save_problem}' if getattr(self, 'save_problem', '') else ''))
             self.eta.configure(text='100 %')
             self._notify_done()
@@ -1986,13 +2022,13 @@ class App(tk.Tk):
         try:
             s = self._settings()
         except ValueError as e:
-            self.status.configure(text=f'Suggest: {e}')
+            self.status.configure(text=T('Suggest: {e}').format(e=e))
             return
         aspect = (self.prepared_small.width / self.prepared_small.height) if self.prepared_small else 1.0
         n = core.suggest_stipples(s, aspect)
         self.v['stipples'].set(str(n))
         self._sync_stip_scale()
-        self.suggest_lbl.configure(text=f'{n:,} for {s["paper"]}, {s["pen_mm"]} mm pen')
+        self.suggest_lbl.configure(text=T('{n} for {paper}, {pen} mm pen').format(n=f'{n:,}', paper=s['paper'], pen=s['pen_mm']))
 
     def _auto_tune(self):
         """Try contrast and white cutoff values in the background and apply the best pair."""
@@ -2013,16 +2049,17 @@ class App(tk.Tk):
     def _tuned(self, res):
         self.tune_btn.configure(state='normal')
         if isinstance(res, Exception):
-            self.status.configure(text=f'Auto-tune: {res}')
+            self.status.configure(text=T('Auto-tune: {e}').format(e=res))
             return
         best, table = res
         before = next((sc for sc, g, c in table if abs(g - self._settings()['gamma']) < 1e-9
                        and abs(c - self._settings()['white_cutoff']) < 1e-9), None)
         self.v['gamma'].set(f'{best["gamma"]:g}')
         self.v['white_cutoff'].set(f'{best["white_cutoff"]:g}')
-        gain = f' (tone error {before:.3f} -> {table[0][0]:.3f})' if before is not None else ''
-        self.status.configure(text=f'Auto-tune: contrast {best["gamma"]:g}, white cutoff '
-                                   f'{best["white_cutoff"]:g}{gain}. Undo puts the old values back.')
+        gain = (T(' (tone error {a} -> {b})').format(a=f'{before:.3f}', b=f'{table[0][0]:.3f}')
+                if before is not None else '')
+        self.status.configure(text=T('Auto-tune: contrast {g}, white cutoff {c}{gain}. Undo puts the old values '
+                                     'back.').format(g=f'{best["gamma"]:g}', c=f'{best["white_cutoff"]:g}', gain=gain))
 
     # ================================================================== undo / redo
     def _state(self):
@@ -2289,7 +2326,7 @@ class App(tk.Tk):
             messagebox.showerror('Save project', str(e))
             return
         self._remember(path)
-        self.status.configure(text=f'Project saved: {os.path.basename(path)}')
+        self.status.configure(text=T('Project saved: {name}').format(name=os.path.basename(path)))
 
     def _open_project(self, path=None):
         if self.busy:
@@ -2349,10 +2386,19 @@ class App(tk.Tk):
         for i, tab in enumerate(self.views.tabs()[:9]):
             self.bind_all(f'<Control-Key-{i + 1}>', lambda e, tab=tab: self.views.select(tab))
 
+    def _set_language(self, lang):
+        """Remember the language; it applies at the next start (every label is made then)."""
+        if lang == self.ui.get('language', 'en'):
+            return
+        self.ui = {**self.ui, 'language': lang}
+        ui_prefs.save(self.ui)
+        _messagebox.showinfo('Language / Język', 'Restart the tool to switch the language.\n'
+                                                 'Uruchom narzędzie ponownie, aby zmienić język.')
+
     def _show_keys(self):
         messagebox.showinfo('Keyboard shortcuts',
-                            '\n'.join(f'{k:<20}{what}' for k, what in SHORTCUTS)
-                            + '\n\nFiles: drop a picture or .tspart project on the window.')
+                            '\n'.join(f'{T(k):<20}{T(what)}' for k, what in SHORTCUTS)
+                            + '\n\n' + T('Files: drop a picture or .tspart project on the window.'))
 
     def _canvases(self):
         return [self.cv_pic, self.cv_dots, self.cv_quick, self.cv_result, self.cv_board, self.cv_ba]
@@ -2510,20 +2556,21 @@ class App(tk.Tk):
             for key, text in STEPS:
                 lab = self.step_items[key]
                 if key == cur:
-                    lab.configure(text=text, background=p['accent'], foreground=p['accent_fg'], font=BOLD)
+                    lab.configure(text=T(text), background=p['accent'], foreground=p['accent_fg'], font=BOLD)
                 elif done[key]:
-                    lab.configure(text='✓ ' + text, background=p['bg'], foreground=p['heading'], font=FONT)
+                    lab.configure(text='✓ ' + T(text), background=p['bg'], foreground=p['heading'], font=FONT)
                 else:
-                    lab.configure(text=text, background=p['bg'], foreground=p['muted'], font=FONT)
+                    lab.configure(text=T(text), background=p['bg'], foreground=p['muted'], font=FONT)
         v = self.v
         try:
             style = v['line_style'].get().split('(')[0].strip()
-            left = (f'{v["paper"].get()} {v["orientation"].get()}  ·  margin {v["margin"].get()} mm  ·  '
-                    f'{style}  ·  {v["stipples"].get()} dots' + ('  ·  pens: ' + v['pens'].get()
-                                                                 if v['pens'].get().strip() else ''))
+            left = (T('{paper} {orientation}  ·  margin {margin} mm  ·  {style}  ·  {dots} dots').format(
+                paper=v['paper'].get(), orientation=T(v['orientation'].get()), margin=v['margin'].get(),
+                style=style, dots=v['stipples'].get())
+                + (T('  ·  pens: {pens}').format(pens=v['pens'].get()) if v['pens'].get().strip() else ''))
         except tk.TclError:
             left = ''
-        mid = (f'Working ... {self.bar["value"] / BAR_MAX:.0%}' if self.busy else 'Ready')
+        mid = (T('Working ... {p}').format(p=f'{self.bar["value"] / BAR_MAX:.0%}') if self.busy else T('Ready'))
         status = (left, mid, self._link)
         if status != self._status_last:
             self._status_last = status
@@ -2533,11 +2580,10 @@ class App(tk.Tk):
 
     def _set_link(self, res):
         """Remember what the last talk with CNCjs gave, for the status line."""
-        self._link = ('CNCjs: no answer' if isinstance(res, Exception)
-                      else 'CNCjs: connected (read-only)')
+        self._link = T('CNCjs: no answer' if isinstance(res, Exception) else 'CNCjs: connected (read-only)')
 
     def _show_steps_help(self):
-        messagebox.showinfo('Getting started', '\n'.join((
+        messagebox.showinfo('Getting started', '\n'.join(T(line) for line in (
             '1  Picture: open a picture (or drop it on the window), crop it, cut out the background.',
             '2  Drawing: pick a line style and dots; watch the quick preview.',
             '3  Paper: paper size, margin and where it hangs on the board.',
@@ -2564,7 +2610,7 @@ class App(tk.Tk):
                 bg, fg = p['field'], p['fg']
             box.configure(background=bg, highlightbackground=p['border'])
             t.configure(background=bg, foreground=p['muted'] if key != 'board' else fg)
-            v.configure(background=bg, foreground=fg, text=vals[key])
+            v.configure(background=bg, foreground=fg, text=T(vals[key]))
 
     # ================================================================== zoom and pan (idea 9)
     def _zoomable(self):
@@ -2651,7 +2697,7 @@ class App(tk.Tk):
         for w in self.start_recent.winfo_children():
             w.destroy()
         if not recent:
-            ttk.Label(self.start_recent, text='(nothing yet)', style='Hint.TLabel').pack(anchor='w')
+            ttk.Label(self.start_recent, text=T('(nothing yet)'), style='Hint.TLabel').pack(anchor='w')
         for p in recent:
             ttk.Button(self.start_recent, text=f'{os.path.basename(p)}    {os.path.dirname(p)}',
                        style='Link.TButton', command=lambda p=p: self._open_any(p)).pack(anchor='w', fill='x')
@@ -2688,13 +2734,13 @@ class App(tk.Tk):
         m.delete(0, 'end')
         recent = [p for p in self.ui['recent'] if os.path.isfile(p)]
         if not recent:
-            m.add_command(label='(nothing yet)', state='disabled')
+            m.add_command(label=T('(nothing yet)'), state='disabled')
         for p in recent:
             m.add_command(label=os.path.basename(p) + '   ' + os.path.dirname(p),
                           command=lambda p=p: self._open_any(p))
         if recent:
             m.add_separator()
-            m.add_command(label='Clear the list', command=self._clear_recent)
+            m.add_command(label=T('Clear the list'), command=self._clear_recent)
 
     def _clear_recent(self):
         self.ui = {**self.ui, 'recent': []}
@@ -2710,7 +2756,7 @@ class App(tk.Tk):
         elif kind == 'picture':
             self._open_picture(path)
         else:
-            self.status.configure(text=f'Not a picture or project: {os.path.basename(path)}')
+            self.status.configure(text=T('Not a picture or project: {name}').format(name=os.path.basename(path)))
 
     def _dropped(self, paths):
         """Files dropped on the window: open the first picture or project among them."""
@@ -2754,9 +2800,9 @@ class App(tk.Tk):
                 raise ValueError(mc.problems()[0])
             m28, m29 = mc.m28, mc.m29
         except Exception as e:
-            c.create_text(cw / 2, ch / 2, text=f'Check the number fields\n{e}', fill=ERR_COLOUR,
+            c.create_text(cw / 2, ch / 2, text=T('Check the number fields\n{e}').format(e=e), fill=ERR_COLOUR,
                           justify='center')
-            self._safe('err', f'Cannot check plot safety: {e}')
+            self._safe('err', T('Cannot check plot safety: {e}').format(e=e))
             return
         px0 = s['paper_center_x'] - pw / 2 + m28 / 2      # paper top-left corner
         py0 = s['paper_top_y'] + m29
@@ -2783,7 +2829,7 @@ class App(tk.Tk):
         self._set_safe_label(inside, s)
         col = OK_COLOUR if inside else ERR_COLOUR
         c.create_rectangle(*P(px0, py0), *P(px0 + pw, py0 + ph), fill='#ffffff', outline=col, width=2)
-        c.create_text(*P(px0 + pw / 2, py0 + ph + 4), anchor='n', text=f'paper {pw:.0f} x {ph:.0f} mm',
+        c.create_text(*P(px0 + pw / 2, py0 + ph + 4), anchor='n', text=T('paper {w} x {h} mm').format(w=f'{pw:.0f}', h=f'{ph:.0f}'),
                       fill=col, font=FONT)
         if self.result is not None:
             if any(self.result_settings.get(key) != s[key] for key in PLACEMENT_KEYS):

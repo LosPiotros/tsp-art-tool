@@ -8,6 +8,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageTk
 
 import tsp_core as core
+from i18n import T
 
 TICK_MS = 40
 SPEEDS = {'10x': 10, '60x': 60, '300x': 300, '1000x': 1000}
@@ -136,7 +137,7 @@ class PlotSimulator(ttk.Frame):
         cw, ch = max(c.winfo_width(), 50), max(c.winfo_height(), 50)
         if self.data is None:
             c.create_text(cw / 2, ch / 2, fill='#888', font=('Segoe UI', 11),
-                          text='After Generate, the plot can be replayed here')
+                          text=T('After Generate, the plot can be replayed here'))
             return
         pw, ph = self.data['paper']
         k = min((cw - 20) / pw, (ch - 20) / ph)

@@ -14,9 +14,15 @@ Read this first.
 | `gallery.py` | Gallery of past drawings: `~/.tsp_gui_gallery/<time>_<name>/` with `thumb.png` + `entry.json` (form fields, picture edits, result info), written atomically, pruned to 300. No GUI. |
 | `cncjs.py` | Plotter link. Read-only CNCjs web API (`GET /api/controllers`, HS256 token from the `~/.cncrc` secret in an `Authorization` header): sender progress and the `$$` values CNCjs read at connect. Never writes to the serial port or opens a port (that resets the Uno). Atomic copy to the share + thumbnail in hidden `.thumbs/`. Connection details in `~/.tsp_gui_cncjs.json`, never in the form fields. No GUI. |
 | `project_file.py` | Save/open a `.tspart` project (zip: settings, picture edits, original picture, mask, computed line). No GUI. |
+| `borders.py` | Decorative frames (plain, double, wavy, meander) as one closed loop round the picture; `content_margin` keeps the drawing inside the frame. No GUI. |
+| `colour.py` | Colour layers: `parse_pens` (up to 4 names or #rrggbb), `split` (absorbance NNLS: how much of each pen a pixel needs), `ink_shares`, `mix` (preview of the inks together). No GUI. |
+| `tips.py` | Hover help: `TIPS` (one text per setting, slider and mouse tool), `Tooltip`, `attach_all`. |
+| `i18n.py` | Polish interface: `T()` looks the English text up in `PL` (templates for texts with numbers), `translate_tree` (labels, tabs, menus), `translating` (labels changed at run time), `Dialogs` (message boxes). Drop-down labels translated, stored keys unchanged. Language in View > Language, applied at the next start. |
+| `ui_prefs.py` | `~/.tsp_gui_ui.json`: recent files, theme, language, folded sections, window size/place, panel width. Never in presets, projects or the gallery. No GUI. |
+| `win_drop.py` | Files dropped from Explorer (ctypes `WM_DROPFILES` hook); the callback only queues the paths. |
 | `plot_sim.py` | The "Plot simulator" view (tkinter widget, main thread only). |
 | `tsp_gui.py` | tkinter window. Imports `tsp_core as core`. All heavy work in worker threads. |
-| `tests/` | pytest. `test_core.py` (engine and styles), `test_extras.py` (history, project files, timing), `test_golden.py` (exact regression; regenerate with `python tests/test_golden.py --update` only for intentional changes), `test_gui_flow.py` (real tkinter, skipped when unavailable), `test_thread_safety.py` (static check that worker threads only use the queue). |
+| `tests/` | pytest. `test_core.py` (engine and styles), `test_extras.py` (history, project files, timing), `test_golden.py` (exact regression; regenerate with `python tests/test_golden.py --update` only for intentional changes), `test_gui_flow.py` (real tkinter, skipped when unavailable), `test_thread_safety.py` (static check that worker threads only use the queue), `test_round3.py` (round-3 features), `test_gui_look.py` (menu, steps, palette, folds, cards, zoom, window memory), `test_i18n.py` (Polish texts complete, templates keep their fields, window works in Polish). |
 | `CHECKLIST.md` | Manual click-through check of the window. |
 | `build_exe.bat` | PyInstaller one-file build -> `dist\TSPArt.exe`. |
 
@@ -26,7 +32,9 @@ The folder is a git repository (baseline v3 = first commit); each upgrade step i
 1. **Picture prep**: `load_photo` (EXIF turn, max 3000 px) -> `orient` (rotate/mirror) ->
    `compute_mask` (OpenCV GrabCut at <= 600 px from subject box + keep/remove strokes; or
    `compute_mask_ai` with optional rembg) -> `prepare` (brightness/contrast, mask with soft edge
-   onto white, crop) -> grey PIL image.
+   onto white, crop, then `levels_sharpen`: black/white point and unsharp mask) -> grey PIL image.
+   `auto_crop` crops to the paper's shape round the largest face (head and shoulders), the
+   cut-out subject or the Subject box. `prepare_region` gives the "Second style" brush area.
    All crop/box/stroke coordinates are fractions (0..1) of the *oriented* image, so they are
    resolution independent; rotating or mirroring clears them and the mask.
 2. **Density**: `density` (resize to working res, optional CLAHE detail boost that keeps white
@@ -52,6 +60,17 @@ The folder is a git repository (baseline v3 = first commit); each upgrade step i
    .gcode, .svg, _preview.png, _prepared.png, _settings.txt). `gcode_line_numbers` maps each
    point to its G-code line (used by the simulator's "G-code line" box).
 `compute(gray, s, quick=...)` runs 2-3; `quick=True` is the ~6000-dot live preview.
+Round 3 additions:
+- `orient_line` applies Start at / End at to every style (reverse the line or roll a closed loop).
+- Second style (`region_map`): `split_region` cuts the density in two, each part gets its own
+  style (white skipped), `join_lines` joins them by the shortest of four end-to-end joins.
+- Border: `place` puts the frame (`borders.border_line`) in front of the line; the connecting move
+  counts as a jump and the frame has zero tone.
+- Colour layers (`pens`): `prepare_rgb` -> `compute_layers` (dots shared by `colour.ink_shares`,
+  one line per pen) -> `export_layers` (`NAME.gcode`, `NAME_2.gcode`, ... and `NAME_colour.png`).
+- `auto_tune` tries gamma x (0.6 .. 1.6) with white cutoff (0, 0.05, 0.12) on quick previews and
+  keeps the pair whose blurred darkness correlates best with the picture (`tune_score`).
+- `blank_page` makes a white picture in the paper's shape for the pattern-art styles.
 
 ### Plot time model
 `plot_times` follows grbl-polargraph's `planner.c`: every junction uses the
@@ -63,12 +82,25 @@ higher $120 do. The firmware scales acceleration per motor (pen accel >= $120), 
 can be a little faster than the estimate in places and slower elsewhere (serial streaming).
 
 ## GUI (tsp_gui)
-- Top bar: Open picture, Open/Save project (.tspart), Undo/Redo (also Ctrl+Z, Ctrl+Y,
-  Ctrl+Shift+Z), presets.
-- Tabs: Picture (mouse tools crop/box/keep/remove, more/less/no detail brushes, face-aware
-  detail, cut-out, tone sliders), Drawing, Paper & board, Output (folders; Plotter: share,
+- Menu bar (`_menus`): File (open picture, blank page, projects, Recent, send), Edit (undo,
+  auto-crop, auto-tune, presets), Drawing (Generate, Re-export, Cancel, variants), View (the
+  views, zoom, dark mode, panel width, Language), Help (getting started, shortcuts). Top row:
+  Undo/Redo, picture name, preset box with a ⋯ menu, Dark mode.
+- Step bar (`STEPS`, `_refresh_bars` from `_poll`): Picture > Drawing > Paper > Generate > Send;
+  the first step not done is blue, done steps get a tick, a click opens the tab and view.
+- Status line at the bottom: paper, margin, style, dots, pens, Ready/Working, CNCjs answer.
+- Look: one clam theme in `LIGHT` or `DARK` colours (`_style`), plain tk widgets coloured in
+  `_apply_theme`. Settings pages scroll (`_form`); section headings fold (`_fold`, remembered
+  in `ui_prefs` by "Tab/Section"); sliders have a number box and reset on double-click.
+- Mouse tools as a palette (`TOOLS`, `_palette_refresh`). Start screen (`_start_screen`) on the
+  Picture view when no picture is open. Result cards (`_update_cards`) under the views.
+- Zoom and pan on the Dots, Preview and Result views (`_zoom`, `_show` crops the visible part).
+- Window size, place, maximised state and panel width saved on close (`_close`).
+- Tabs: Picture (mouse tools crop/box/keep/remove, more/less/no detail brushes, second-style
+  brush, face-aware detail, auto-crop, cut-out, tone sliders), Drawing (incl. second style,
+  colour layers, auto-tune), Paper & board (incl. border), Output (folders; Plotter: share,
   CNCjs address and secret, Send, Check GRBL $$, Follow), History, Gallery.
-- Views: Picture editor, What the dots see (`density_view`), Quick preview (a draft at 80 ms
+- Views: Picture editor, Dots (What the dots see, `density_view`), Preview (a draft at 80 ms
   while sliders move, then the quick one at 700 ms; stale jobs dropped by job id, long jumps
   in red), Variants (`core.variants` + `core.quick_image` on up to 6 threads; click = use it),
   Result (long jumps in red), Before / after (`render_true` at real pen width, drag divider),
@@ -83,7 +115,11 @@ can be a little faster than the estimate in places and slower elsewhere (serial 
   Opening a picture or project starts a new history.
 - Threads: cut-out, quick preview and Generate run in daemon threads and talk to the UI **only**
   through `self.q` (polled every 100 ms by `_poll`). Worker code must never call tkinter.
-- Settings persist in `~/.tsp_gui_settings.json`; user presets in `~/.tsp_gui_presets.json`.
+- Settings persist in `~/.tsp_gui_settings.json`; user presets in `~/.tsp_gui_presets.json`;
+  window preferences in `~/.tsp_gui_ui.json` (`ui_prefs`).
+- Files can be dropped on the window (`win_drop`) and are opened from the queue.
+- Language: every shown text goes through `i18n.T`; new texts need a `PL` entry (tests check the
+  tips, drop-down labels, tools and steps). Texts with values are templates: `T('... {x}').format(x=...)`.
 
 ## Machine constraints (never change these behaviours)
 - Arduino Uno + CNC Shield v3, grbl-polargraph (GRBL 0.9j), G-code streamed by CNCjs on a Raspberry Pi.

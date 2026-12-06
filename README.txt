@@ -13,6 +13,12 @@ Files (keep them in the same folder):
   models\         the face finder for "Face-aware detail"
   project_file.py .tspart project files
   plot_sim.py     the Plot simulator view
+  borders.py      decorative frames round the drawing
+  colour.py       colour layers (one drawing per pen)
+  tips.py         hover help for every setting
+  i18n.py         the Polish interface
+  ui_prefs.py     window preferences (recent files, theme, language, size)
+  win_drop.py     dropping files on the window
   build_exe.bat   builds TSPArt.exe so you can start it with a double-click
 
 Setup
@@ -129,6 +135,42 @@ Safety check: every point is compared with the firmware drawing area
 NOT SAFE TO PLOT, because the firmware refuses those moves with error:33.
 
 Settings are remembered between runs.
+
+New in round 3 (2026-12-06)
+---------------------------
+Window
+  - Menu bar (File, Edit, Drawing, View, Help) instead of the row of buttons.
+  - Step bar under the menu: 1 Picture > 2 Drawing > 3 Paper > 4 Generate > 5 Send.
+    The blue step is the next one to do; click a step to go there.
+  - Start screen when no picture is open: Open picture, Blank page, Open project
+    and your recent files. Pictures and .tspart projects can be dropped on the window.
+  - Mouse tools are a row of coloured icons (hover one for its name).
+  - Click a section heading (e.g. "Tone") to fold it away; the tool remembers it.
+  - Sliders have a number box: type a value and press Enter. Double-click a slider
+    to put it back to its default.
+  - Cards under the views: plot time, line length, long jumps and Safe / Not safe.
+  - Status line at the bottom: paper, margin, style, dots, and the CNCjs answer.
+  - Mouse wheel zooms the Dots, Preview and Result views; drag to move,
+    double-click or Fit to see all of it.
+  - Dark mode (top right or View menu). The window remembers its size, place and
+    the panel width (drag the divider).
+  - Polish interface: View > Language > Polski, then restart the tool.
+  - Keyboard: Ctrl+O open, Ctrl+S save project, F5 Generate, Ctrl+E Re-export,
+    Esc cancel, Ctrl+T auto-tune, Ctrl+1..8 views (Help > Keyboard shortcuts).
+Picture
+  - Sharpen, black point and white point sliders.
+  - Auto-crop: crops to the paper's shape round the face (or the cut-out subject).
+  - Second style brush: paint an area that gets the "Second style" (Drawing tab).
+Drawing
+  - New line styles: Outline + fill, Harmonograph, Spiral dots, and pattern art
+    that needs no picture (Spirograph, Rose, Dragon curve, Koch snowflake; use
+    File > Blank page). Start at / End at now work for every style.
+  - Auto-tune tone: tries contrast and white cutoff values and keeps the best.
+  - Colour layers: type your pens in order (e.g. "black, red"). You get one
+    G-code file per pen (name.gcode, name_2.gcode ...), lined up on the same
+    paper: plot them one after the other and change the pen at the start pause.
+Paper & board
+  - Border: plain, double, wavy or meander frame, drawn in the same line.
 
 Tests (optional, for checking changes)
 --------------------------------------

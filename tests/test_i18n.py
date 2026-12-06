@@ -1,0 +1,124 @@
+"""Polish interface (round 3, idea 13): translations are complete and consistent, and the window
+works in Polish (shown labels Polish, stored settings unchanged)."""
+import re
+
+import pytest
+
+import i18n
+
+
+@pytest.fixture
+def polish():
+    i18n.set_language('pl')
+    yield
+    i18n.set_language('en')
+
+
+def _fields(s):
+    return sorted(re.findall(r'\{(\w*)\}', s))
+
+
+def test_templates_keep_their_fields():
+    for en, pl in i18n.PL.items():
+        assert _fields(en) == _fields(pl), en
+
+
+def test_english_is_untouched_and_unknown_text_passes_through(polish):
+    assert i18n.T('Generate') == 'Generuj'
+    assert i18n.T('  Line style\n') == '  Styl linii\n'           # spaces and newlines kept
+    assert i18n.T('something new') == 'something new'
+    i18n.set_language('en')
+    assert i18n.T('Generate') == 'Generate'
+    i18n.set_language('xx')
+    assert i18n.LANG == 'en'
+
+
+def test_every_tip_and_drop_down_label_has_polish(polish):
+    import tips
+    import tsp_gui
+    missing = [k for k, text in tips.TIPS.items() if i18n.T(text) == text]
+    assert not missing, missing
+    for setting, table in tsp_gui.BASE_LABELLED.items():
+        polish_labels = i18n.labelled(table)
+        assert sorted(polish_labels.values()) == sorted(table.values()), setting     # same stored keys
+        assert len(polish_labels) == len(table), setting                            # no two labels merged
+        untranslated = [label for label in table if i18n.T(label) == label and label not in ('Spiral',)]
+        assert not untranslated or setting == 'line_style', (setting, untranslated)
+    for _, _, _, name in tsp_gui.TOOLS:
+        assert i18n.T(name) != name
+    for _, step in tsp_gui.STEPS:
+        assert i18n.T(step) != step
+
+
+@pytest.fixture
+def app_pl(tmp_path, monkeypatch):
+    tk = pytest.importorskip('tkinter')
+    try:
+        tk.Tk().destroy()
+    except Exception as e:
+        pytest.skip(f'no usable Tk display: {e}')
+    import tsp_gui
+    import ui_prefs
+    ui_prefs.save({**ui_prefs.load(), 'language': 'pl'})
+    monkeypatch.setattr(tsp_gui, 'CONFIG', str(tmp_path / 'settings.json'))
+    monkeypatch.setattr(tsp_gui, 'PRESETS', str(tmp_path / 'presets.json'))
+    boxes = []
+    for name in ('showerror', 'showwarning', 'showinfo'):
+        # under the translating wrapper, so the boxes show what the owner would read
+        monkeypatch.setattr(tsp_gui._messagebox, name, lambda *a, _n=name, **k: boxes.append((_n,) + a))
+    a = tsp_gui.App()
+    a.boxes = boxes
+    a.v['out_dir'].set(str(tmp_path))
+    a.v['gcode_dir'].set(str(tmp_path))
+    a.update()
+    yield a
+    a.destroy()
+    i18n.set_language('en')
+    tsp_gui.LABELLED = dict(tsp_gui.BASE_LABELLED)
+
+
+def test_window_in_polish_keeps_the_stored_settings(app_pl):
+    import tsp_gui
+    a = app_pl
+    labels = [a.menubar.entrycget(i, 'label') for i in range(a.menubar.index('end') + 1)]
+    assert labels == ['Plik', 'Edycja', 'Rysunek', 'Widok', 'Pomoc']
+    assert a.go_btn.cget('text') == 'Generuj   (F5)'
+    assert a.views.tab(a.cv_board, 'text') == 'Tablica'
+    assert a.title() == 'Grafika TSP dla polargrafu'
+    s = a._settings()
+    assert s['line_style'] == tsp_gui.core.DEFAULTS['line_style']        # Polish label -> same key
+    a.v['tone_model'].set('Wg tuszu (grubość pisaka i kropki)')
+    assert a._settings()['tone_model'] == 'ink'
+    a._apply({'border': 'wavy'})
+    assert a.v['border'].get() == 'Falista ramka'
+    f = a._forms[0][0]
+    r = next(r for r, sec in f.sections.items() if sec[1] == 'Background')
+    assert f.sections[r][0].cget('text').endswith('Tło')
+    a._fold(f, r)
+    assert 'Picture/Background' in a.ui['folded']                      # remembered by the English name
+    a._fold(f, r)
+    a.status.configure(text='Open a picture first')
+    assert a.status.cget('text') == 'Najpierw otwórz obraz'
+    a._start()                                                           # no picture: a Polish dialog
+    assert a.boxes[-1][1:] == ('Brak obrazu', 'Najpierw otwórz obraz.')
+
+
+def test_result_report_in_polish(polish):
+    import tsp_gui
+    info = {'area_errors': [], 'area_warnings': [], 'stipples': 30000, 'drawing_size_mm': '180 x 250',
+            'paper_mm': 'A4', 'line_length_m': 40.1, 'longest_jump_mm': 3.2, 'long_jumps': 0,
+            'long_jumps_m': 0.0, 'start_point': '(0, 0)', 'end_point': '(1, 1)', 'estimated_plot_min': 61}
+    r = {'info': info, 'files': {'gcode': 'x.gcode'}}
+    s = {'line_style': 'flowing', 'feed': 1200.0}
+    text = ''.join(t for t, _ in tsp_gui.result_report(r, s))
+    assert 'Szacowany czas rysowania: ok. 61 min przy F1200' in text
+    assert '30,000 kropek, rysunek 180 x 250 mm na A4' in text
+
+
+def test_language_choice_is_saved(app_pl, monkeypatch):
+    import tsp_gui
+    import ui_prefs
+    shown = []
+    monkeypatch.setattr(tsp_gui._messagebox, 'showinfo', lambda *a, **k: shown.append(a))
+    app_pl._set_language('en')
+    assert ui_prefs.load()['language'] == 'en' and shown

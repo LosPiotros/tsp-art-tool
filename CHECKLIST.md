@@ -44,7 +44,23 @@ Run `python tsp_gui.py`. Tick each line, and take a screenshot of anything that 
 
 ## Presets
 - [ ] **Save as preset...**, restart the program: the preset is still there, and loading it restores the settings.
-- [ ] **Delete** removes your own preset, but not the built-in ones.
+- [ ] **⋯ > Delete this preset** removes your own preset, but not the built-in ones.
 
 ## Remembered settings
 - [ ] Close and reopen the program: the last picture and settings come back.
+
+## New in round 3 (2026-12-06)
+- [ ] With no picture open, the Picture view shows the start screen; its recent files open.
+- [ ] **Drop** a photo from Explorer onto the window: it opens. Drop a .tspart: the project opens.
+- [ ] The step bar moves on as you work; clicking a step opens its tab and view.
+- [ ] Click **Tone** (and other headings) to fold them; restart: they stay folded.
+- [ ] Type 250 in the Sharpen box and press Enter: it becomes 100. Double-click the slider: back to 0.
+- [ ] **Mouse wheel** on the Preview zooms towards the mouse; drag moves it; double-click fits it again.
+- [ ] Drag the divider between the panels, resize the window, close and reopen: size, place and divider come back.
+- [ ] **Dark mode**: check boxes, sliders, drop-down arrows and grey hints are all readable.
+- [ ] **View > Language > Polski**, restart: menus, tabs, settings, drop-downs, tips and the result summary are Polish. Generate gives the same G-code as in English. Switch back to English.
+- [ ] **Auto-crop** on a portrait crops head and shoulders to the paper's shape.
+- [ ] **Border** Wavy: the preview and the G-code start with the frame.
+- [ ] **Pens** "black, red": two G-code files and a colour preview; the summary says which file is which pen.
+- [ ] **File > Blank page** + Art: spirograph gives a pattern with no picture.
+- [ ] **Second style brush** over the background + Second style Spiral: the painted area is drawn as a spiral.
