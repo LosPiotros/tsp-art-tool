@@ -400,6 +400,13 @@ def auto_crop(box, W, H, aspect, face=True):
     return left / W, top / H, (left + w) / W, (top + h) / H
 
 
+def blank_page(s, long_side=2000):
+    """A white RGB picture with the shape of the drawing area, for the pattern-art styles."""
+    aspect = drawing_aspect(s)
+    w, h = (long_side, round(long_side / aspect)) if aspect >= 1 else (round(long_side * aspect), long_side)
+    return Image.new('RGB', (max(1, w), max(1, h)), 'white')
+
+
 def prepare_detail(im, prep, max_side=600):
     """Dot-density factor map for the prepared picture (same crop), from the detail brushes
     ('more' / 'less' / 'none' strokes) and, with face_detail on, the face boxes. 1 = as the

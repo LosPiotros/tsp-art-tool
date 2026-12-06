@@ -175,3 +175,19 @@ def test_spiral_dots_darker_dots_get_bigger_spirals():
     dark = path[starts[1]:starts[2]]
     assert len(dark) > len(light)
     assert np.linalg.norm(dark - dots[1], axis=1).max() > np.linalg.norm(light - dots[0], axis=1).max()
+
+
+def test_blank_page_has_the_drawing_shape():
+    im = core.blank_page({'paper': 'A4', 'orientation': 'landscape'})
+    assert abs(im.width / im.height - 297 / 210) < 0.01
+    assert im.getextrema() == ((255, 255), (255, 255), (255, 255))
+
+
+def test_gui_blank_page_picks_an_art_style(app, monkeypatch, tmp_path):
+    import tsp_gui
+    from test_gui_flow import pump
+    monkeypatch.setattr(tsp_gui, 'HOME', str(tmp_path))
+    app._blank_page()
+    pump(app, lambda: app.photo_small is not None)
+    assert app._settings()['line_style'] == 'art_spirograph'
+    assert 'blank page' in app.v['image'].get()

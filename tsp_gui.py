@@ -291,6 +291,7 @@ class App(tk.Tk):
         top = ttk.Frame(self, padding=(8, 6))
         top.pack(fill='x')
         ttk.Button(top, text='Open picture...', command=self._browse_image).pack(side='left')
+        ttk.Button(top, text='Blank page', command=self._blank_page).pack(side='left', padx=(4, 0))
         ttk.Button(top, text='Open project...', command=self._open_project).pack(side='left', padx=(4, 0))
         ttk.Button(top, text='Save project...', command=self._save_project).pack(side='left', padx=4)
         self.recent_mb = ttk.Menubutton(top, text='Recent')
@@ -933,6 +934,24 @@ class App(tk.Tk):
                                       f'({self.photo_raw.width} x {self.photo_raw.height})')
         self.views.select(self.cv_pic)
         self.status.configure(text='Picture loaded. Crop it and cut out the background (Picture tab).')
+
+    def _blank_page(self):
+        """Open a white picture with the paper's shape and pick a pattern-art style."""
+        try:
+            s = self._settings()
+        except ValueError as e:
+            self.status.configure(text=f'Blank page: {e}')
+            return
+        folder = os.path.join(HOME, '.tsp_gui_blank')
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, f'blank page {s["paper"]} {s["orientation"]}.png')
+        core.blank_page(s).save(path)
+        self._open_picture(path)
+        if self.v['image'].get() == path:
+            if not s['line_style'].startswith('art_'):
+                self.v['line_style'].set(to_label('line_style', 'art_spirograph'))
+            self.status.configure(text='Blank page: pick an "Art:" line style in the Drawing tab; '
+                                       'Stipples sets how intricate it is.')
 
     def _orient(self):
         """Apply rotate/mirror to the loaded photo and redo everything that depends on it."""
