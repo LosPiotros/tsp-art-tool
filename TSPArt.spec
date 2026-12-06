@@ -1,13 +1,16 @@
 # -*- mode: python ; coding: utf-8 -*-
 from PyInstaller.utils.hooks import collect_submodules
 
+hiddenimports = []
+hiddenimports += collect_submodules('styles')
+
 
 a = Analysis(
     ['tsp_gui.py'],
     pathex=[],
     binaries=[],
     datas=[('models', 'models')],
-    hiddenimports=collect_submodules('styles'),
+    hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
