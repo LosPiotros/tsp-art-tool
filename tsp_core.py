@@ -120,6 +120,9 @@ PREP_DEFAULTS: dict[str, Any] = {
     'soft': 0,            # soft edge 0-100
     'brightness': 0,      # -50..50
     'contrast': 0,        # -50..50
+    'sharpen': 0,         # 0..100 unsharp mask (crisper edges, eyes, hair)
+    'black': 0,           # levels: this % of grey and darker becomes black (0..50)
+    'white': 100,         # levels: this % of grey and lighter becomes white (50..100)
     'face_detail': False, # more dots on the faces in 'faces'
     'faces': [],          # face boxes (x0, y0, x1, y1) as fractions of the turned image
 }
@@ -264,6 +267,23 @@ def compute_mask_ai(im):
     return np.asarray(out.split()[-1], np.float32) / 255
 
 
+SHARPEN_SIGMA = 0.004      # unsharp mask radius, as a fraction of the picture's longer side
+SHARPEN_MAX = 1.5          # sharpen 100 adds this much of the detail layer
+
+
+def levels_sharpen(g, black=0, white=100, sharpen=0):
+    """Levels and unsharp mask on a grey 0..1 array (light = 1). Black and white are the
+    percentages of grey that become pure black / white; sharpen 0..100. The same picture at
+    a different size gets the same look (the radius follows the picture size)."""
+    lo, hi = float(black) / 100, float(white) / 100
+    if lo > 0 or hi < 1:
+        g = np.clip((g - lo) / max(hi - lo, 1e-3), 0, 1)
+    if sharpen > 0:
+        sigma = max(0.7, SHARPEN_SIGMA * max(g.shape))
+        g = np.clip(g + float(sharpen) / 100 * SHARPEN_MAX * (g - gaussian_filter(g, sigma)), 0, 1)
+    return g.astype(np.float32)
+
+
 def prepare(im, prep, mask=None):
     """Oriented RGB image -> cropped grey image on white, ready for stippling."""
     p = {**PREP_DEFAULTS, **(prep or {})}
@@ -272,6 +292,7 @@ def prepare(im, prep, mask=None):
     c = p['contrast'] / 50.0
     b = p['brightness'] / 100.0
     g = np.clip((g - 0.5) * (1 + c) + 0.5 + b, 0, 1)
+    g = levels_sharpen(g, p['black'], p['white'], p['sharpen'])
     crop = _box_px(p['crop'], W, H) if p['crop'] else (0, 0, W, H)
     if p['cutout'] and mask is not None:
         m = np.asarray(mask_image(mask, (W, H)), np.float32) / 255

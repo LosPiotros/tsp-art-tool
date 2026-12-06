@@ -41,7 +41,7 @@ TITLE = 'TSP art for the polargraph'
 # settings shown in a drop-down by a readable label but stored as a short key
 LABELLED = {'start_at': core.ENDPOINTS, 'end_at': core.ENDPOINTS, 'line_style': core.LINE_STYLE_LABELS,
             'smooth': core.SMOOTH_LABELS, 'tone_model': core.TONE_LABELS}
-TONE_KEYS = ('soft', 'brightness', 'contrast')  # picture tone sliders
+TONE_KEYS = ('soft', 'brightness', 'contrast', 'sharpen', 'black', 'white')  # picture tone sliders
 # settings that move the line on the board: a result needs Re-export after a change
 PLACEMENT_KEYS = ('paper', 'orientation', 'custom_w', 'custom_h', 'margin', 'paper_center_x',
                   'paper_top_y', 'm28', 'm29')
@@ -255,8 +255,9 @@ class App(tk.Tk):
 
         self.v = {k: setting_var(k, val) for k, val in saved_settings().items()}
         self.pv = {'cutout': tk.BooleanVar(value=False), 'soft': tk.DoubleVar(value=0),
-                   'brightness': tk.DoubleVar(value=0), 'contrast': tk.DoubleVar(value=0),
                    'face_detail': tk.BooleanVar(value=False)}
+        for k in TONE_KEYS:
+            self.pv[k] = tk.DoubleVar(value=core.PREP_DEFAULTS[k])
         self.detail_small = None     # detail map for the previews (core.prepare_detail)
         self.faces_gen = -1          # pic_gen the face boxes in self.prep were found for
         self.tool = tk.StringVar(value='crop')
@@ -470,6 +471,9 @@ class App(tk.Tk):
         self._slider(f, 14, 'Soft edge', self.pv['soft'], 0, 100)
         self._slider(f, 15, 'Brightness', self.pv['brightness'], -50, 50)
         self._slider(f, 16, 'Contrast', self.pv['contrast'], -50, 50)
+        self._slider(f, 17, 'Sharpen', self.pv['sharpen'], 0, 100)
+        self._slider(f, 18, 'Black point %', self.pv['black'], 0, 50)
+        self._slider(f, 19, 'White point %', self.pv['white'], 50, 100)
 
     # ------------------------------------------------------------------ tab: drawing
     def _tab_drawing(self, nb):
@@ -910,7 +914,7 @@ class App(tk.Tk):
         self.reexp_btn.configure(state='disabled')
         self.pv['cutout'].set(False)
         for k in TONE_KEYS:
-            self.pv[k].set(0)
+            self.pv[k].set(core.PREP_DEFAULTS[k])
         self._orient()
         self._reset_history()
         self.sim.clear()
@@ -1837,7 +1841,7 @@ class App(tk.Tk):
         self._sync_stip_scale()
         prep = dict(d['prep'])
         for k, var in self.pv.items():
-            var.set(prep.pop(k, var.get()))
+            var.set(prep.pop(k, core.PREP_DEFAULTS.get(k, var.get())))
         self.prep, self.mask = dict(core.PREP_DEFAULTS, **prep), d['mask']
         self.comp, self.comp_prep, self.result = d['comp'], d['comp_prep'], None
         self.reexp_btn.configure(state='normal' if self.comp is not None else 'disabled')
