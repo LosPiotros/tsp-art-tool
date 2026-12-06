@@ -21,6 +21,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from PIL import Image, ImageTk
 
+import borders
 import cncjs
 import gallery
 import plot_sim
@@ -42,11 +43,12 @@ FOLLOW_MS = 3000             # how often 'Follow the plotter' asks CNCjs
 TITLE = 'TSP art for the polargraph'
 # settings shown in a drop-down by a readable label but stored as a short key
 LABELLED = {'start_at': core.ENDPOINTS, 'end_at': core.ENDPOINTS, 'line_style': core.LINE_STYLE_LABELS,
-            'smooth': core.SMOOTH_LABELS, 'tone_model': core.TONE_LABELS}
+            'line_style2': core.LINE_STYLE2_LABELS,
+            'smooth': core.SMOOTH_LABELS, 'tone_model': core.TONE_LABELS, 'border': borders.LABELS}
 TONE_KEYS = ('soft', 'brightness', 'contrast', 'sharpen', 'black', 'white')  # picture tone sliders
 # settings that move the line on the board: a result needs Re-export after a change
 PLACEMENT_KEYS = ('paper', 'orientation', 'custom_w', 'custom_h', 'margin', 'paper_center_x',
-                  'paper_top_y', 'm28', 'm29')
+                  'paper_top_y', 'm28', 'm29', 'border', 'border_gap')
 PRESET_KEYS = [k for k in core.DEFAULTS if k not in ('image', 'name')]
 BUILTIN_PRESETS = {
     'A4 - 0.1 mm pen': {},
@@ -63,7 +65,7 @@ UNDO_DELAY_MS = 600      # quiet time after a change before it becomes one undo 
 BAR_MAX = 1000           # progress bar steps
 MIN_BOX = 0.02           # crop / subject boxes smaller than this (fraction) are clicks
 STROKE_COLOURS = {'keep': '#1b9e3a', 'remove': '#d0021b', 'more': '#0057b7', 'less': '#f5a623',
-                  'none': '#555555'}
+                  'none': '#555555', core.REGION_KIND: '#00897b'}
 BOARD_LINE_POINTS = 4000  # the board view draws at most about this many points of the line
 
 try:  # sharp text on Windows high-DPI screens
@@ -186,6 +188,15 @@ def before_after(r, s, gray):
             core.render_true(r['P_paper'], pw, ph, float(s['pen_mm']), BA_PX_PER_MM))
 
 
+def before_after_colour(r, s, rgb):
+    """Before / after for colour layers: the colour picture and the pens' inks mixed."""
+    pw, ph = r['paper']
+    before = Image.merge('RGB', [core.picture_on_paper(ch, s, BA_PX_PER_MM) for ch in rgb.split()])
+    after = core.mix_render([lr['P_paper'] for lr in r['layers']], [c['pen'] for c in r['comps']],
+                            pw, ph, float(s['pen_mm']), BA_PX_PER_MM)
+    return before, after
+
+
 def result_report(r, s, changed=()):
     """Text for the info box after Generate or Re-export, as (text, tag) parts."""
     info = r['info']
@@ -209,6 +220,10 @@ def result_report(r, s, changed=()):
                   f'Starts at {info["start_point"]}, ends at {info["end_point"]}.\n'
                   f'Estimated plot time: about {info["estimated_plot_min"]} min at F{s["feed"]:.0f} '
                   '(real plots usually take somewhat longer).\n', None))
+    if info.get('pens'):
+        parts.append((f'Colour layers, one G-code file per pen, in this order: {info["pens"]}. '
+                      'Plot them one after the other without moving the paper; change the pen at '
+                      'the pause at the start of each file. Times and line are for all pens.\n', 'warn'))
     parts += [(f'  {p}\n', None) for p in r['files'].values()]
     return parts
 
@@ -261,6 +276,9 @@ class App(tk.Tk):
         for k in TONE_KEYS:
             self.pv[k] = tk.DoubleVar(value=core.PREP_DEFAULTS[k])
         self.detail_small = None     # detail map for the previews (core.prepare_detail)
+        self.region_small = None     # second-style area for the previews (core.prepare_region)
+        self.prepared_rgb_small = None   # colour version for the colour-layer preview
+        self.comp_layers = None      # computed pen layers of the last colour drawing (re-export)
         self.faces_gen = -1          # pic_gen the face boxes in self.prep were found for
         self.tool = tk.StringVar(value='crop')
         self.brush = tk.DoubleVar(value=3.0)
@@ -389,11 +407,12 @@ class App(tk.Tk):
         # live updates
         for k in ('gamma', 'white_cutoff', 'detail', 'max_dark', 'tone_model'):  # dots view + preview
             self.v[k].trace_add('write', lambda *_: self._drawing_changed())
-        for k in ('stipples', 'start_at', 'end_at', 'line_style', 'pen_mm', 'smooth',
+        for k in ('stipples', 'start_at', 'end_at', 'line_style', 'line_style2', 'pen_mm', 'smooth',
                   'skip_white'):                                         # quick preview
             self.v[k].trace_add('write', lambda *_: self._schedule_quick())
         for k in PLACEMENT_KEYS + ('area_y_max',):                      # board + quick preview
             self.v[k].trace_add('write', lambda *_: self.after_idle(self._paper_changed))
+        self.v['pens'].trace_add('write', lambda *_: self._prep_changed())   # colour preview
         for var in self.pv.values():                                     # cut-out and tone
             var.trace_add('write', lambda *_: self._prep_changed())
 
@@ -446,7 +465,8 @@ class App(tk.Tk):
                  ('remove', 'Remove brush - paint background'),
                  ('more', 'More detail brush - more dots here'),
                  ('less', 'Less detail brush - fewer dots here'),
-                 ('none', 'No detail brush - leave this white'))
+                 ('none', 'No detail brush - leave this white'),
+                 (core.REGION_KIND, 'Second style brush - paint where it goes'))
         tg = ttk.Frame(f)
         tg.grid(row=3, column=0, columnspan=3, sticky='w')
         for i, (val, text) in enumerate(tools):
@@ -504,6 +524,8 @@ class App(tk.Tk):
         sf = ttk.Frame(f)
         sf.grid(row=3, column=0, columnspan=3, sticky='w')
         ttk.Button(sf, text='Suggest for this paper and pen', command=self._suggest).pack(side='left')
+        self.tune_btn = ttk.Button(sf, text='Auto-tune tone', command=self._auto_tune)
+        self.tune_btn.pack(side='left', padx=(6, 0))
         self.suggest_lbl = ttk.Label(sf, text='', foreground='#777')
         self.suggest_lbl.pack(side='left', padx=6)
 
@@ -522,11 +544,14 @@ class App(tk.Tk):
         rows = (('Line style', 'line_style'), ('Start at', 'start_at'), ('End at', 'end_at'),
                 ('Smooth curves', 'smooth'))
         for i, (lab, key) in enumerate(rows):
-            ttk.Label(f, text=lab).grid(row=12 + i, column=0, sticky='w', pady=2)
+            ttk.Label(f, text=lab).grid(row=12 + i + (i > 0), column=0, sticky='w', pady=2)
             ttk.Combobox(f, textvariable=self.v[key], values=list(LABELLED[key]), state='readonly',
-                         width=24).grid(row=12 + i, column=1, columnspan=2, sticky='w')
+                         width=24).grid(row=12 + i + (i > 0), column=1, columnspan=2, sticky='w')
+        ttk.Label(f, text='Second style').grid(row=13, column=0, sticky='w', pady=2)
+        ttk.Combobox(f, textvariable=self.v['line_style2'], values=list(LABELLED['line_style2']),
+                     state='readonly', width=24).grid(row=13, column=1, columnspan=2, sticky='w')
         ttk.Checkbutton(f, text='Skip white background (spiral, squiggle, Hilbert)',
-                        variable=self.v['skip_white']).grid(row=16, column=0, columnspan=3, sticky='w')
+                        variable=self.v['skip_white']).grid(row=17, column=0, columnspan=3, sticky='w')
         ttk.Label(f, text='Flowing: smooth parallel runs, shortest line. Classic: like earlier\n'
                           'versions. Circles / Voronoi cells: a loop round every 4th dot.\n'
                           'Tree: branches out and back. Scribble: loops, bigger where dark.\n'
@@ -536,7 +561,13 @@ class App(tk.Tk):
                           'Smooth curves rounds the corners: faster plots (light about 13 %,\n'
                           'strong about 35 %) but 2x / 4x more G-code lines.\n'
                           'More styles: drop a .py file into the styles folder.',
-                  foreground='#777').grid(row=17, column=0, columnspan=3, sticky='w')
+                  foreground='#777').grid(row=18, column=0, columnspan=3, sticky='w')
+
+        self._section(f, 19, 'Colour layers')
+        self._row(f, 20, 'Pens, in order', 'pens', 22)
+        ttk.Label(f, text='Empty = one pen. e.g. "black, red, blue" or #rrggbb: one drawing and\n'
+                          'G-code file per pen, lined up; swap the pen between files.',
+                  foreground='#777').grid(row=21, column=0, columnspan=3, sticky='w')
 
     # ------------------------------------------------------------------ tab: paper & board
     def _tab_board(self, nb):
@@ -554,24 +585,28 @@ class App(tk.Tk):
         self.cw = self._row(f, 3, 'Custom width mm', 'custom_w', 7)
         self.ch = self._row(f, 4, 'Custom height mm', 'custom_h', 7)
         self._row(f, 5, 'Margin mm', 'margin', 7)
+        ttk.Label(f, text='Border').grid(row=6, column=0, sticky='w', pady=2)
+        ttk.Combobox(f, textvariable=self.v['border'], values=list(LABELLED['border']), state='readonly',
+                     width=20).grid(row=6, column=1, columnspan=2, sticky='w')
+        self._row(f, 7, 'Gap to border mm', 'border_gap', 7, 'frame hugs the picture')
         self.v['paper'].trace_add('write', lambda *_: self._update_paper_state())
 
-        self._section(f, 6, 'Placement (G-code coordinates, home = 0,0)')
-        self._row(f, 7, 'Paper centre X', 'paper_center_x', 7, '0 = under home')
-        self._row(f, 8, 'Paper top edge Y', 'paper_top_y', 7, 'your translate: -37')
+        self._section(f, 8, 'Placement (G-code coordinates, home = 0,0)')
+        self._row(f, 9, 'Paper centre X', 'paper_center_x', 7, '0 = under home')
+        self._row(f, 10, 'Paper top edge Y', 'paper_top_y', 7, 'your translate: -37')
 
-        self._section(f, 9, 'Machine')
-        self._row(f, 10, '$28 motor spacing', 'm28', 7)
-        self._row(f, 11, '$29 home below motors', 'm29', 7)
-        self._row(f, 12, 'Area bottom (machine Y)', 'area_y_max', 7, 'firmware: 500')
-        self._row(f, 13, 'Feed F mm/min', 'feed', 7)
-        self._row(f, 14, 'Feed in darkest areas', 'feed_dark', 7, 'speed by area; = Feed: off')
-        self._row(f, 15, '$120/$121 accel', 'accel', 7, 'time estimate')
-        self._row(f, 16, '$11 junction dev.', 'jdev', 7, 'time estimate')
+        self._section(f, 11, 'Machine')
+        self._row(f, 12, '$28 motor spacing', 'm28', 7)
+        self._row(f, 13, '$29 home below motors', 'm29', 7)
+        self._row(f, 14, 'Area bottom (machine Y)', 'area_y_max', 7, 'firmware: 500')
+        self._row(f, 15, 'Feed F mm/min', 'feed', 7)
+        self._row(f, 16, 'Feed in darkest areas', 'feed_dark', 7, 'speed by area; = Feed: off')
+        self._row(f, 17, '$120/$121 accel', 'accel', 7, 'time estimate')
+        self._row(f, 18, '$11 junction dev.', 'jdev', 7, 'time estimate')
         ttk.Checkbutton(f, text='Pause at the start point to insert the pen (M0)',
-                        variable=self.v['pause_before']).grid(row=17, column=0, columnspan=3, sticky='w')
+                        variable=self.v['pause_before']).grid(row=19, column=0, columnspan=3, sticky='w')
         ttk.Checkbutton(f, text='At the end: pause, then go home (remove the pen)',
-                        variable=self.v['home_at_end']).grid(row=18, column=0, columnspan=3, sticky='w')
+                        variable=self.v['home_at_end']).grid(row=20, column=0, columnspan=3, sticky='w')
 
     # ------------------------------------------------------------------ tab: output
     def _tab_output(self, nb):
@@ -641,7 +676,8 @@ class App(tk.Tk):
         if r is None or 'gcode' not in r['files'] or r['info']['area_errors']:
             messagebox.showerror('Send to plotter', 'Generate a drawing that fits the drawing area first.')
             return
-        gpath, share = r['files']['gcode'], self._plotter_cfg()['share']
+        gpaths = [p for k, p in r['files'].items() if k == 'gcode' or k.startswith('gcode_')]
+        gpath, share = gpaths[0], self._plotter_cfg()['share']
         info = r['info']
         win = tk.Toplevel(self)
         win.title('Send to plotter')
@@ -655,7 +691,7 @@ class App(tk.Tk):
         except Exception:
             thumb = None
         ttk.Label(win, justify='left', text=(
-            f'{os.path.basename(gpath)}\n'
+            '\n'.join(os.path.basename(p) for p in gpaths) + '\n'
             f'{info["drawing_size_mm"]} mm on {info["paper_mm"]}, line {info["line_length_m"]} m, '
             f'about {info["estimated_plot_min"]} min\n\nCopy it to {share}?\n'
             'A file with the same name there is replaced.')).pack(padx=10)
@@ -665,7 +701,9 @@ class App(tk.Tk):
         def go():
             win.destroy()
             self.plot_lbl.configure(text='Copying to the plotter ...')
-            self._in_background(lambda: cncjs.send_to_share(gpath, share, thumb), self._sent)
+            self._in_background(lambda: ', '.join(os.path.basename(cncjs.send_to_share(p, share, thumb))
+                                                  for p in gpaths),
+                                self._sent)
         ttk.Button(row, text='Send', style='Accent.TButton', command=go).pack(side='left', padx=4)
         ttk.Button(row, text='Cancel', command=win.destroy).pack(side='left')
         win.grab_set()
@@ -1030,6 +1068,9 @@ class App(tk.Tk):
             snap = self._prep_snapshot()
             self.prepared_small = core.prepare(self.photo_small, snap, self.mask)
             self.detail_small = core.prepare_detail(self.photo_small, snap)
+            self.region_small = core.prepare_region(self.photo_small, snap)
+            self.prepared_rgb_small = (core.prepare_rgb(self.photo_small, snap, self.mask)
+                                       if self.v['pens'].get().strip() else None)
         except Exception as e:
             self.status.configure(text=f'Picture: {e}')
             return
@@ -1156,7 +1197,12 @@ class App(tk.Tk):
             if p is not None and self.prep['strokes'] and self.prep['strokes'][-1][2][-1] != p:
                 self.prep['strokes'][-1][2].append(p)
                 self._draw_picture()
-            if self.prep['strokes'] and self.prep['strokes'][-1][0] in core.DETAIL_FACTORS:
+            last = self.prep['strokes'][-1][0] if self.prep['strokes'] else None
+            if last == core.REGION_KIND:
+                self._prep_changed()
+                self.status.configure(text='Second-style area painted. Choose the "Second style" in the '
+                                           'Drawing tab; see the Quick preview.')
+            elif last in core.DETAIL_FACTORS:
                 self._prep_changed()               # detail brushes apply at once
                 self.status.configure(text='Detail stroke added. See "What the dots see".')
             else:
@@ -1212,14 +1258,18 @@ class App(tk.Tk):
             s = self._settings()
         except ValueError:
             return
-        job, gray, dmap = self.quick_job, self.prepared_small, self.detail_small
+        job, gray, dmap, rmap = self.quick_job, self.prepared_small, self.detail_small, self.region_small
+        rgb = self.prepared_rgb_small if s['pens'].strip() else None
         if self.preview_stop.get(key) is not None:
             self.preview_stop[key].set()              # the older preview is out of date: stop it
         stop = self.preview_stop[key] = threading.Event()
 
         def work():
             try:
-                img, n = core.quick_image(gray, s, stop, level, dmap)
+                if rgb is not None:
+                    img, n = core.quick_colour_image(rgb, s, stop, level, dmap, region_map=rmap)
+                else:
+                    img, n = core.quick_image(gray, s, stop, level, dmap, region_map=rmap)
                 self.q.put(('quick', (job, img, n, key)))
             except core.Cancelled:
                 pass
@@ -1289,7 +1339,7 @@ class App(tk.Tk):
             self.var_stop.set()
         stop = self.var_stop = threading.Event()
         self.var_job += 1
-        job, gray, dmap = self.var_job, self.prepared_small, self.detail_small
+        job, gray, dmap, rmap = self.var_job, self.prepared_small, self.detail_small, self.region_small
         self.var_items = [{'field': f, 'value': val, 'caption': self._variant_caption(f, val),
                            'img': None, 'note': 'working ...'} for f, val, _ in todo]
         self.var_lbl.configure(text=f'Making {len(todo)} previews on {VARIANT_THREADS} threads ...')
@@ -1300,7 +1350,7 @@ class App(tk.Tk):
             if stop.is_set():
                 return
             try:
-                img, n = core.quick_image(gray, vs, stop, True, dmap)
+                img, n = core.quick_image(gray, vs, stop, True, dmap, region_map=rmap)
                 self.q.put(('variant', (job, i, img, f'{n:,} dots')))
             except core.Cancelled:
                 pass
@@ -1375,6 +1425,10 @@ class App(tk.Tk):
             self._show(self.cv_result, None, 'result', 'The finished drawing appears here after Generate')
         else:
             r = self.result
+            if r.get('colour_preview') is not None:
+                self._show(self.cv_result, r['colour_preview'], 'result',
+                           'All pens mixed. Each pen has its own _preview.png and G-code file')
+                return
             img = core.mark_jumps(r['preview_image'], r['jump_segments'], 10,
                                   self.result_settings['pen_mm'])
             self._show(self.cv_result, img, 'result',
@@ -1441,13 +1495,24 @@ class App(tk.Tk):
         def work():
             try:
                 gray = core.prepare(photo, prep, mask)
-                comp = core.compute(gray, s, lambda f, t: self.q.put(('prog', (f, t))), self.cancel,
-                                    log=lambda m: self.q.put(('log', m)),
-                                    detail_map=core.prepare_detail(photo, prep))
-                self.q.put(('prog', (0.98, 'Writing files ...')))
-                r = core.export(comp, s, prep, gray)
+                args = dict(log=lambda m: self.q.put(('log', m)),
+                            detail_map=core.prepare_detail(photo, prep),
+                            region_map=core.prepare_region(photo, prep))
+                prog = lambda f, t: self.q.put(('prog', (f, t)))   # noqa: E731
+                if s['pens'].strip():                  # colour layers: one line per pen
+                    rgb = core.prepare_rgb(photo, prep, mask)
+                    comps = core.compute_layers(rgb, s, prog, self.cancel, **args)
+                    self.q.put(('prog', (0.98, 'Writing files ...')))
+                    r = core.export_layers(comps, s, prep, gray)
+                    r['comps'], r['prepared_rgb'] = comps, rgb
+                    r['before_after'] = before_after_colour(r, s, rgb)
+                    comp = comps[0]
+                else:
+                    comp = core.compute(gray, s, prog, self.cancel, **args)
+                    self.q.put(('prog', (0.98, 'Writing files ...')))
+                    r = core.export(comp, s, prep, gray)
+                    r['before_after'] = before_after(r, s, gray)
                 r['prepared_gray'] = gray
-                r['before_after'] = before_after(r, s, gray)
                 self.q.put(('done', (r, s, comp, prep)))
             except core.Cancelled:
                 self.q.put(('cancelled', None))
@@ -1476,11 +1541,20 @@ class App(tk.Tk):
         if s is None:
             return
         try:
-            r = core.export(self.comp, s, self.comp_prep)
-            gray = self.result.get('prepared_gray') if self.result else None
+            old = self.result or {}
+            if self.comp_layers:                  # a colour drawing: every pen again
+                r = core.export_layers(self.comp_layers, s, self.comp_prep)
+                r['comps'] = self.comp_layers
+                if old.get('prepared_rgb') is not None:
+                    r['prepared_rgb'] = old['prepared_rgb']
+                    r['before_after'] = before_after_colour(r, s, old['prepared_rgb'])
+            else:
+                r = core.export(self.comp, s, self.comp_prep)
+            gray = old.get('prepared_gray')
             if gray is not None:
                 r['prepared_gray'] = gray
-                r['before_after'] = before_after(r, s, gray)
+                if not self.comp_layers:
+                    r['before_after'] = before_after(r, s, gray)
         except Exception as e:
             messagebox.showerror('Re-export', str(e))
             return
@@ -1576,6 +1650,7 @@ class App(tk.Tk):
 
     def _finished(self, r, s, comp, prep, reexport=False, changed=()):
         self.comp, self.comp_prep, self.result, self.result_settings = comp, prep, r, s
+        self.comp_layers = r.get('comps')
         self._idle()
         self.bar['value'] = BAR_MAX
         info = r['info']
@@ -1611,6 +1686,36 @@ class App(tk.Tk):
         self.v['stipples'].set(str(n))
         self._sync_stip_scale()
         self.suggest_lbl.configure(text=f'{n:,} for {s["paper"]}, {s["pen_mm"]} mm pen')
+
+    def _auto_tune(self):
+        """Try contrast and white cutoff values in the background and apply the best pair."""
+        if self.prepared_small is None or self.busy:
+            return
+        try:
+            s = self._settings()
+        except ValueError as e:
+            self.status.configure(text=f'Auto-tune: {e}')
+            return
+        gray, dmap, rmap = self.prepared_small, self.detail_small, self.region_small
+        self.tune_btn.configure(state='disabled')
+        self.status.configure(text='Auto-tune: trying contrast and white cutoff values ...')
+        prog = lambda f, t: self.q.put(('log', t))      # noqa: E731
+        self._in_background(lambda: core.auto_tune(gray, s, progress=prog, detail_map=dmap,
+                                                    region_map=rmap), self._tuned)
+
+    def _tuned(self, res):
+        self.tune_btn.configure(state='normal')
+        if isinstance(res, Exception):
+            self.status.configure(text=f'Auto-tune: {res}')
+            return
+        best, table = res
+        before = next((sc for sc, g, c in table if abs(g - self._settings()['gamma']) < 1e-9
+                       and abs(c - self._settings()['white_cutoff']) < 1e-9), None)
+        self.v['gamma'].set(f'{best["gamma"]:g}')
+        self.v['white_cutoff'].set(f'{best["white_cutoff"]:g}')
+        gain = f' (tone error {before:.3f} -> {table[0][0]:.3f})' if before is not None else ''
+        self.status.configure(text=f'Auto-tune: contrast {best["gamma"]:g}, white cutoff '
+                                   f'{best["white_cutoff"]:g}{gain}. Undo puts the old values back.')
 
     # ================================================================== undo / redo
     def _state(self):

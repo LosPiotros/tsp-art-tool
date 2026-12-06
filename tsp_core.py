@@ -22,6 +22,8 @@ from typing import Any
 import numpy as np
 from PIL import Image, ImageDraw, ImageOps
 
+import borders
+import colour
 import line_styles
 import style_registry
 from machine import MachineConfig
@@ -46,6 +48,7 @@ TSP_STYLES = {'flowing': 1.0, 'classic': 1.5}     # TSP start route -> Or-opt re
 _STYLE_LIST = style_registry.all_styles()
 LINE_STYLES = tuple(st.key for st in _STYLE_LIST)
 LINE_STYLE_LABELS = {st.label: st.key for st in _STYLE_LIST}
+LINE_STYLE2_LABELS = {'(none - one style)': 'none', **LINE_STYLE_LABELS}   # the region brush's style
 LOOP_STYLES = tuple(st.key for st in _STYLE_LIST if st.kind == 'loop')
 PATTERN_STYLES = tuple(st.key for st in _STYLE_LIST if st.kind == 'pattern')   # count is "detail"
 LINE_SPACING = line_styles.LINE_SPACING
@@ -79,15 +82,19 @@ DEFAULTS: dict[str, Any] = {
     'pen_mm': 0.1,
     'start_at': 'auto',
     'line_style': 'flowing',
+    'line_style2': 'none',    # style for the area painted with the second-style brush
     'end_at': 'auto',
     'smooth': 'off',          # round the corners of the line: off / light / strong
     'skip_white': True,       # spiral / squiggle / Hilbert: leave out white background
+    'pens': '',               # colour layers: 'black, red, blue' = one drawing per pen; '' = one pen
     # paper
     'paper': 'A4',
     'orientation': 'portrait',
     'custom_w': 210.0,
     'custom_h': 297.0,
     'margin': 0.0,
+    'border': 'off',          # frame round the drawing: off / plain / double / wavy / meander
+    'border_gap': 5.0,        # mm between the frame and the drawing
     # placement (G-code coordinates, home = 0,0)
     'paper_center_x': 0.0,
     'paper_top_y': -37.0,
@@ -115,7 +122,8 @@ PREP_DEFAULTS: dict[str, Any] = {
     'flip': False,
     'crop': None,         # (x0, y0, x1, y1) as fractions of the turned image
     'box': None,          # subject box for background removal, fractions
-    'strokes': [],        # [('keep'|'remove', radius_fraction, [(x, y), ...]), ...]
+    'strokes': [],        # [(kind, radius_fraction, [(x, y), ...]), ...]; kinds: 'keep',
+                          # 'remove' (cut-out), 'more', 'less', 'none' (detail), 'style2' (region)
     'cutout': False,      # use the background mask
     'soft': 0,            # soft edge 0-100
     'brightness': 0,      # -50..50
@@ -312,6 +320,12 @@ def prepare(im, prep, mask=None):
     return out.crop(crop)
 
 
+def prepare_rgb(im, prep, mask=None):
+    """Like prepare, in colour (for colour layers): each channel gets the same tone,
+    levels, sharpening, cut-out and crop."""
+    return Image.merge('RGB', [prepare(ch, prep, mask) for ch in im.convert('RGB').split()])
+
+
 FACE_MODEL = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'models',
                           'face_detection_yunet_2023mar.onnx')
 
@@ -359,7 +373,7 @@ def drawing_aspect(s):
     """Width / height of the area the drawing fills on the paper (paper minus margins)."""
     s = {**DEFAULTS, **s}
     pw, ph = paper_size(s)
-    m = float(s['margin'])
+    m = content_margin(s)
     return max(pw - 2 * m, 1.0) / max(ph - 2 * m, 1.0)
 
 
@@ -444,6 +458,61 @@ def prepare_detail(im, prep, max_side=600):
     out[paint == 0] = 0                             # 'no detail' stays exactly white
     x0, y0, x1, y1 = _box_px(p['crop'], w, h) if p['crop'] else (0, 0, w, h)
     return out[y0:y1, x0:x1]
+
+
+REGION_KIND = 'style2'      # brush strokes of this kind mark where the second style goes
+REGION_MIN_SHARE = 0.02     # a region with less of the picture's ink than this is ignored
+
+
+def prepare_region(im, prep, max_side=600):
+    """Map (same crop as prepare) that is 1 where the second-style brush painted, else 0, or
+    None when there are no such strokes."""
+    p = {**PREP_DEFAULTS, **(prep or {})}
+    strokes = [st for st in p['strokes'] if st[0] == REGION_KIND]
+    if not strokes:
+        return None
+    W, H = im.size
+    k = min(1.0, max_side / max(W, H))
+    w, h = max(1, round(W * k)), max(1, round(H * k))
+    side = max(w, h)
+    paint = Image.new('L', (w, h), 0)
+    d = ImageDraw.Draw(paint)
+    for _, rad, pts in strokes:
+        r = max(1, int(rad * side))
+        pp = [(x * w, y * h) for x, y in pts]
+        for x, y in pp:
+            d.ellipse((x - r, y - r, x + r, y + r), fill=255)
+        if len(pp) >= 2:
+            d.line(pp, fill=255, width=2 * r)
+    out = np.asarray(paint, np.float32) / 255
+    x0, y0, x1, y1 = _box_px(p['crop'], w, h) if p['crop'] else (0, 0, w, h)
+    return out[y0:y1, x0:x1]
+
+
+def split_region(dens, region):
+    """(density outside the region, density inside it): region resized to dens, split at 0.5."""
+    H, W = dens.shape
+    m = np.asarray(Image.fromarray(np.asarray(region, np.float32), 'F').resize(
+        (W, H), Image.Resampling.BILINEAR)) >= 0.5
+    return np.where(m, 0, dens), np.where(m, dens, 0)
+
+
+def join_lines(a, ja, b, jb, spacing):
+    """One line: a, then b, each turned round as needed so the move between them is the
+    shortest of the four ways. That move is a jump when longer than 3 dot spacings."""
+    ja, jb = np.asarray(ja, bool), np.asarray(jb, bool)
+    best = None
+    for ra in (False, True):
+        for rb in (False, True):
+            d = float(np.linalg.norm((b[-1] if rb else b[0]) - (a[0] if ra else a[-1])))
+            if best is None or d < best[0] - 1e-9:
+                best = (d, ra, rb)
+    d, ra, rb = best
+    if ra:
+        a, ja = a[::-1], ja[::-1]
+    if rb:
+        b, jb = b[::-1], jb[::-1]
+    return np.r_[a, b], np.r_[ja, d > 3 * spacing, jb]
 
 
 def apply_detail(dens, detail):
@@ -919,13 +988,29 @@ def paper_size(s):
     return min(w, h), max(w, h)
 
 
+def content_margin(s):
+    """Margin round the drawing: the paper margin, or more when a border frame is on."""
+    return borders.content_margin(s.get('border', 'off'), s['margin'], s.get('border_gap', 5.0))
+
+
+def border_box(s, rect):
+    """Frame rectangle (x0, y0, x1, y1) in paper mm: round the picture's rectangle `rect` on
+    the paper, the gap (plus the frame pattern's depth) away, never nearer the paper edge
+    than the inset. Hugging the picture keeps the move from the frame into the drawing short."""
+    pw, ph = paper_size(s)
+    i = borders.inset(s['margin'])
+    d = float(s['border_gap']) + borders.DEPTH.get(s['border'], 0.0)
+    x0, y0, x1, y1 = rect
+    return max(i, x0 - d), max(i, y0 - d), min(pw - i, x1 + d), min(ph - i, y1 + d)
+
+
 def fit_params(img_w, img_h, s):
     """Scale and offset that fit an image of img_w x img_h px on the paper (centred)."""
     pw, ph = paper_size(s)
-    m = float(s['margin'])
+    m = content_margin(s)
     aw, ah = pw - 2 * m, ph - 2 * m
     if aw <= 0 or ah <= 0:
-        raise ValueError('The margin is too big for this paper.')
+        raise ValueError('The margin (and border) is too big for this paper.')
     sc = min(aw / img_w, ah / img_h)
     return sc, (pw - img_w * sc) / 2, (ph - img_h * sc) / 2
 
@@ -944,7 +1029,7 @@ def suggest_stipples(s, aspect):
     """Dots for about the same look as the 30k cat on A4 with a 0.1 mm pen.
     aspect = image width / height."""
     pw, ph = paper_size(s)
-    m = float(s['margin'])
+    m = content_margin({**DEFAULTS, **s})
     aw, ah = max(pw - 2 * m, 1), max(ph - 2 * m, 1)
     w = min(aw, ah * aspect)
     area = w * (w / aspect)
@@ -960,6 +1045,34 @@ def check_area(P_work, s):
 def _endpoint(pts, where, W, H, s):
     """Index of the dot to fix as the start or end of the line (an ENDPOINTS key),
     or None for 'auto'. pts are in pixels of a W x H image."""
+    target = _endpoint_target(pts, where, W, H, s)
+    if target is None:
+        return None
+    return int(np.argmin(np.linalg.norm(pts - target, axis=1)))
+
+
+def orient_line(path, jumps, where_start, where_end, W, H, s):
+    """A finished line turned round (or, when it is a closed loop, started elsewhere on it) so
+    that it starts as near as possible to the chosen start, or else ends near the chosen end.
+    For pattern styles, whose line shape is fixed. Returns (path, jumps)."""
+    for where, at_start in ((where_start, True), (where_end, False)):
+        target = _endpoint_target(path, where, W, H, s)
+        if target is None:
+            continue
+        closed = len(path) > 3 and np.allclose(path[0], path[-1]) and not jumps.any()
+        if closed:          # a loop: start (and end) at its point nearest the target
+            k = int(np.argmin(np.linalg.norm(path[:-1] - target, axis=1)))
+            ring = np.roll(path[:-1], -k, axis=0)
+            return np.r_[ring, ring[:1]], jumps
+        d0, d1 = (np.linalg.norm(path[[0, -1]] - target, axis=1))
+        if (d1 < d0) == at_start:
+            return path[::-1].copy(), jumps[::-1].copy()
+        return path, jumps
+    return path, jumps
+
+
+def _endpoint_target(pts, where, W, H, s):
+    """The pixel point a fixed start / end should be near (an ENDPOINTS key), None for 'auto'."""
     if where in (None, 'auto'):
         return None
     lo, hi = pts.min(0), pts.max(0)
@@ -972,7 +1085,7 @@ def _endpoint(pts, where, W, H, s):
     else:
         target = {'bottom': [mid[0], hi[1]], 'top': [mid[0], lo[1]],
                   'left': [lo[0], mid[1]], 'right': [hi[0], mid[1]]}[where]
-    return int(np.argmin(np.linalg.norm(pts - target, axis=1)))
+    return np.asarray(target, float)
 
 
 # =========================================================================== compute / export
@@ -1005,7 +1118,8 @@ def style_inputs(gray, dens, n, gens, s, stage, cancel):
         cancel=cancel, check_cancel=check_cancel)
 
 
-def compute(gray, s, progress=_noop, cancel=None, quick=False, log=_noop, detail_map=None):
+def compute(gray, s, progress=_noop, cancel=None, quick=False, log=_noop, detail_map=None,
+            region_map=None):
     """The line for a prepared PIL 'L' image: stipple + TSP (flowing, classic, circles) or a
     line pattern (spiral, squiggle). Returns {'path_px': the line in pixels, 'tone': darkness
     at each point, 'W', 'H': working size, 'stipples': dots (detail) used,
@@ -1026,16 +1140,37 @@ def compute(gray, s, progress=_noop, cancel=None, quick=False, log=_noop, detail
     progress(0.0, 'Step 1 of 3 - reading the image')
     dens = apply_detail(density(gray, res, s, log, mm_per_px_at(gray, res, s)), detail_map)
     H, W = dens.shape
-    inputs = style_inputs(gray, dens, n, gens, s, stage, cancel)
-    if style.kind == 'pattern':
-        progress(0.5, 'Step 2 of 3 - drawing the line')
-    path, jumps = style_registry.finish(*style.make(inputs))
-    keys = ['stipples', 'generations', 'gamma', 'white_cutoff', 'detail', 'max_dark', 'start_at',
+    two = region_map is not None and s['line_style2'] not in ('none', s['line_style'])
+    parts = [(style, dens, n)]
+    if two:
+        style2 = style_registry.get(s['line_style2'])
+        d1, d2 = split_region(dens, region_map)
+        share = float(d2.sum()) / max(float(dens.sum()), 1e-12)
+        if REGION_MIN_SHARE <= share <= 1 - REGION_MIN_SHARE:
+            n2 = max(100, round(n * share))
+            parts = [(style, d1, max(100, n - n2)), (style2, d2, n2)]
+        elif share > 1 - REGION_MIN_SHARE:
+            parts = [(style2, dens, n)]
+    lines = []
+    for i, (st, d, k) in enumerate(parts):
+        si = {**s, 'skip_white': True} if len(parts) > 1 else s   # stay in its own region
+        sub = stage if len(parts) == 1 else (
+            lambda a, b, label, i=i: stage(a + (b - a) * i / 2, a + (b - a) * (i + 1) / 2, label))
+        inputs = style_inputs(gray, d, k, gens, si, sub, cancel)
+        if st.kind == 'pattern':
+            progress(0.5 * (1 + i / len(parts)), 'Step 2 of 3 - drawing the line')
+        lines.append(style_registry.finish(*st.make(inputs)))
+    path, jumps = lines[0]
+    if len(lines) > 1:
+        path, jumps = join_lines(path, jumps, *lines[1], math.sqrt(W * H / max(n, 1)))
+    # the TSP route already fixes its ends; other lines (patterns, chained styles) turn round
+    path, jumps = orient_line(path, jumps, s['start_at'], s['end_at'], W, H, s)
+    keys = ['stipples', 'generations', 'gamma', 'white_cutoff', 'detail', 'max_dark', 'start_at', 'pens',
             'end_at', 'line_style', 'tone_model'] + (['pen_mm'] if s['tone_model'] == 'ink' else []) \
-        + (['skip_white'] if style.kind == 'pattern' else [])
+        + (['skip_white'] if style.kind == 'pattern' else []) + (['line_style2'] if two else [])
     return {'path_px': path, 'tone': point_tone(dens, path, n), 'jumps': jumps, 'W': W, 'H': H,
             'stipples': n, 'compute_settings': {k: s[k] for k in keys},
-            'detail_map': detail_map is not None}
+            'detail_map': detail_map is not None, 'region_map': two}
 
 
 def point_tone(dens, P, n):
@@ -1099,15 +1234,72 @@ def picture_on_paper(gray, s, px_per_mm=4):
     return out
 
 
-def quick_image(gray, s, cancel=None, level=True, detail_map=None, px_per_mm=4):
+def quick_image(gray, s, cancel=None, level=True, detail_map=None, px_per_mm=4, region_map=None):
     """Rough preview of the drawing on its paper: (image, dots used). level True = quick,
     'draft' = draft (see compute)."""
-    comp = compute(gray, s, cancel=cancel, quick=level, detail_map=detail_map)
+    comp = compute(gray, s, cancel=cancel, quick=level, detail_map=detail_map, region_map=region_map)
     pl = place(comp, s)
     pw, ph = pl['paper']
     img = render(pl['P_paper'], pw, ph, s['pen_mm'], px_per_mm=px_per_mm,
                  tone_from=(s['stipples'], comp['stipples']))
     return mark_jumps(img, pl['jump_segments'], px_per_mm, s['pen_mm']), comp['stipples']
+
+
+TUNE_GAMMA = (0.6, 0.8, 1.0, 1.25, 1.6)      # tried around the current gamma
+TUNE_CUTOFF = (0.0, 0.05, 0.12)
+TUNE_PX_PER_MM = 2
+TUNE_BLUR_MM = 1.5          # compare tone, not single lines: both blurred like seen from a step back
+
+
+def tune_score(gray, comp, s):
+    """How badly the drawing's tone pattern matches the picture's: 1 - correlation of their
+    darkness (0 = perfect, 1 = unrelated), both blurred by TUNE_BLUR_MM, over the picture area.
+    A pen line can rarely get as dark as a photo, so the pattern counts, not the absolute grey.
+    The drawing is rendered at the pen width, thickened for a quick preview's fewer dots."""
+    pl = place(comp, s)
+    pw, ph = pl['paper']
+    pen = float(s['pen_mm']) * math.sqrt(int(s['stipples']) / max(comp['stipples'], 1))
+    drawn = np.asarray(render_true(pl['P_paper'], pw, ph, pen, TUNE_PX_PER_MM), np.float32) / 255
+    want = np.asarray(picture_on_paper(gray, s, TUNE_PX_PER_MM), np.float32) / 255
+    sig = TUNE_BLUR_MM * TUNE_PX_PER_MM
+    sc, ox, oy = fit_params(gray.width, gray.height, s)
+    k = TUNE_PX_PER_MM
+    y0, x0 = int(oy * k), int(ox * k)
+    y1, x1 = int((oy + gray.height * sc) * k), int((ox + gray.width * sc) * k)
+    a = gaussian_filter(1 - drawn, sig)[y0:y1, x0:x1].ravel()
+    b = gaussian_filter(1 - want, sig)[y0:y1, x0:x1].ravel()
+    if a.std() < 1e-9 or b.std() < 1e-9:
+        return 1.0
+    return float(1 - np.corrcoef(a, b)[0, 1])
+
+
+def auto_tune(gray, s, cancel=None, progress=_noop, detail_map=None, region_map=None, workers=4):
+    """Try contrast (gamma) and white cutoff values around the current ones as quick previews and
+    pick the pair whose drawing matches the picture's tone best (tune_score). Returns
+    ({'gamma': g, 'white_cutoff': c}, [(score, gamma, cutoff), ...] best first)."""
+    from concurrent.futures import ThreadPoolExecutor
+    s = {**DEFAULTS, **s}
+    if s['tone_model'] != 'gamma':
+        raise ValueError('Auto-tune sets the contrast (gamma): choose the gamma tone curve first.')
+    g0 = float(s['gamma'])
+    gammas = sorted({round(min(6.0, max(0.8, g0 * f)), 2) for f in TUNE_GAMMA})
+    tries = [(g, c) for g in gammas for c in TUNE_CUTOFF]
+    done = [0]
+
+    def one(gc):
+        if cancel is not None and cancel.is_set():
+            raise Cancelled()
+        t = {**s, 'gamma': gc[0], 'white_cutoff': gc[1]}
+        comp = compute(gray, t, cancel=cancel, quick=True, detail_map=detail_map, region_map=region_map)
+        score = tune_score(gray, comp, t)
+        done[0] += 1
+        progress(done[0] / len(tries), f'Auto-tune: {done[0]} of {len(tries)} tried')
+        return score, gc[0], gc[1]
+
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        table = sorted(ex.map(one, tries))
+    best = table[0]
+    return {'gamma': best[1], 'white_cutoff': best[2]}, table
 
 
 VARIANT_KINDS = {'style': 'Line styles', 'gamma': 'Contrast (gamma)', 'smooth': 'Corner rounding'}
@@ -1220,6 +1412,13 @@ def place(comp, s):
     P_raw = comp['path_px'] * sc + [ox, oy]
     jumps = comp['jumps'] if 'jumps' in comp else jump_mask(P_raw)
     tone = comp.get('tone')
+    rect = (ox, oy, ox + comp['W'] * sc, oy + comp['H'] * sc)
+    frame = borders.border_line(border_box(s, rect), s['border'], P_raw[0])
+    if frame is not None:       # round the frame first, then one move into the drawing
+        P_raw = np.r_[frame, P_raw]
+        jumps = np.r_[np.zeros(len(frame) - 1, bool), True, np.asarray(jumps, bool)]
+        if tone is not None:
+            tone = np.r_[np.zeros(len(frame)), tone]
     if tone is not None:
         sm = smooth_line(np.c_[P_raw, tone], s['smooth'])
         P_paper, tone = sm[:, :2], sm[:, 2]
@@ -1306,11 +1505,104 @@ def check_settings(s):
         problems.append('Smooth curves must be off, light or strong.')
     if s['line_style'] not in LINE_STYLES:
         problems.append('Line style must be one of: ' + ', '.join(LINE_STYLES) + '.')
+    if s['line_style2'] != 'none' and s['line_style2'] not in LINE_STYLES:
+        problems.append('Second line style must be none or one of: ' + ', '.join(LINE_STYLES) + '.')
     if s['margin'] < 0:
         problems.append('The margin cannot be negative.')
+    try:
+        colour.parse_pens(s['pens'])
+    except ValueError as e:
+        problems.append(str(e))
+    if s['border'] not in borders.DEPTH:
+        problems.append('Border must be one of: ' + ', '.join(borders.DEPTH) + '.')
+    if not 0 <= s['border_gap'] <= 50:
+        problems.append('The gap between border and drawing must be 0 to 50 mm.')
     if s['paper'] == 'Custom' and (s['custom_w'] <= 0 or s['custom_h'] <= 0):
         problems.append('Custom paper width and height must be above 0.')
     return problems
+
+
+# =========================================================================== colour layers
+def compute_layers(rgb, s, progress=_noop, cancel=None, quick=False, log=_noop, detail_map=None,
+                   region_map=None):
+    """One computed line per pen of s['pens'] for a prepared colour picture. The dots are
+    shared out by how much ink each pen's layer carries; nearly empty layers are left out.
+    Returns [comp, ...], each with 'pen' (name, rgb) and 'layer_gray' (its grey picture)."""
+    s = {**DEFAULTS, **s}
+    pens = colour.parse_pens(s['pens'])
+    if not pens:
+        raise ValueError('No pens given for colour layers.')
+    greys = colour.layer_images(rgb, pens)
+    shares = colour.ink_shares(greys, float(s['gamma']))
+    used = [i for i, sh in enumerate(shares) if sh >= colour.MIN_LAYER_SHARE]
+    if not used:
+        raise ValueError('The picture has no ink in any of these pen colours.')
+    out = []
+    for j, i in enumerate(used):
+        n = max(1000, int(round(int(s['stipples']) * shares[i] / sum(shares[k] for k in used))))
+        a, b = j / len(used), (j + 1) / len(used)
+        name = pens[i][0]
+        comp = compute(greys[i], {**s, 'stipples': n},
+                       lambda f, t, a=a, b=b, name=name: progress(a + (b - a) * f, f'Pen {name}: {t}'),
+                       cancel, quick, log, detail_map, region_map)
+        comp['pen'], comp['layer_gray'] = pens[i], greys[i]
+        out.append(comp)
+    return out
+
+
+def layer_name(base, i, pen_name):
+    return f'{base}_{i + 1}-{pen_name}'
+
+
+def mix_render(placed, pens, pw, ph, pen_mm, px_per_mm=10):
+    """The placed layers ([P_paper, ...]) drawn in their pen colours, mixed like inks."""
+    greys = [render_true(P, pw, ph, pen_mm, px_per_mm) for P in placed]
+    return colour.mix(greys, pens)
+
+
+def export_layers(comps, s, prep=None, prepared=None):
+    """Export every pen layer (its own .gcode, .svg, previews) plus NAME_colour.png, the layers
+    mixed in their colours. Returns the first layer's result with 'layers' (every result),
+    'colour_preview', the total line and time, and every layer's area errors; files has
+    'gcode', 'gcode_2', ... in plotting order."""
+    s = {**DEFAULTS, **s}
+    base = s['name'].strip() or default_name(s, sum(c['stipples'] for c in comps))
+    results = []
+    for i, comp in enumerate(comps):
+        r = export(comp, {**s, 'name': layer_name(base, i, comp['pen'][0])}, prep,
+                   prepared if i == 0 else None)
+        results.append(r)
+    pw, ph = results[0]['paper']
+    img = mix_render([r['P_paper'] for r in results], [c['pen'] for c in comps], pw, ph,
+                     float(s['pen_mm']))
+    out_dir, _ = output_dirs(s)
+    files = {}
+    for i, r in enumerate(results):
+        if 'gcode' in r['files']:
+            files['gcode' if i == 0 else f'gcode_{i + 1}'] = r['files']['gcode']
+    files['preview'] = os.path.join(out_dir, base + '_colour.png')
+    img.save(files['preview'])
+    info = dict(results[0]['info'])
+    info['area_errors'] = [f'{c["pen"][0]}: {e}' for c, r in zip(comps, results)
+                           for e in r['info']['area_errors']]
+    info['line_length_m'] = round(sum(r['info']['line_length_m'] for r in results), 1)
+    info['estimated_plot_min'] = sum(r['info']['estimated_plot_min'] for r in results)
+    info['stipples'] = sum(c['stipples'] for c in comps)
+    info['pens'] = ', '.join(c['pen'][0] for c in comps)
+    return {**results[0], 'info': info, 'files': files, 'layers': results, 'colour_preview': img,
+            'gcode_refused': any(r['gcode_refused'] for r in results)}
+
+
+def quick_colour_image(rgb, s, cancel=None, level=True, detail_map=None, px_per_mm=4, region_map=None):
+    """Rough colour preview of the pen layers on their paper: (RGB image, dots used)."""
+    comps = compute_layers(rgb, s, cancel=cancel, quick=level, detail_map=detail_map,
+                           region_map=region_map)
+    placed = [place(c, s) for c in comps]
+    pw, ph = placed[0]['paper']
+    greys = [render(pl['P_paper'], pw, ph, s['pen_mm'], px_per_mm,
+                    tone_from=(s['stipples'] * 1.0, sum(c['stipples'] for c in comps)))
+             for pl in placed]
+    return colour.mix(greys, [c['pen'] for c in comps]), sum(c['stipples'] for c in comps)
 
 
 def default_name(s, comp_stipples):
