@@ -306,7 +306,8 @@ class App(tk.Tk):
         tips.attach_all(self, var_keys, tool_var=self.tool)
         self._light = {'theme': ttk.Style(self).theme_use(),
                        'canvas': {c: c.cget('background') for c in self._canvases()},
-                       'info': self.info.cget('background')}
+                       'info': self.info.cget('background'),
+                       'form': self._forms[0][1].cget('background')}
         if self.ui.get('theme') == 'dark':
             self._apply_theme(True)
         self.after(POLL_MS, self._poll)
@@ -359,6 +360,7 @@ class App(tk.Tk):
 
         tabs = ttk.Notebook(left)
         tabs.pack(fill='both', expand=True)
+        self._forms = []                 # (inner frame, its scroll canvas) of the settings tabs
         self._tab_picture(tabs)
         self._tab_drawing(tabs)
         self._tab_board(tabs)
@@ -367,7 +369,9 @@ class App(tk.Tk):
         self._tab_gallery(tabs)
         # the panel is as wide as the widest settings tab needs (fonts and Windows scaling differ)
         self.update_idletasks()
-        need = max(tabs.nametowidget(t).winfo_reqwidth() for t in tabs.tabs()) + 24
+        outers = {str(f.outer) for f, _ in self._forms}
+        need = max([f.winfo_reqwidth() + 18 for f, _ in self._forms]
+                   + [tabs.nametowidget(t).winfo_reqwidth() for t in tabs.tabs() if str(t) not in outers]) + 24
         left.configure(width=max(LEFT_MIN, min(LEFT_MAX, need)))
 
         run = ttk.Frame(left)
@@ -437,10 +441,41 @@ class App(tk.Tk):
             var.trace_add('write', lambda *_: self._prep_changed())
 
     def _form(self, parent):
-        f = ttk.Frame(parent, padding=8)
+        """A settings page that scrolls when it is taller than the window (so Generate below the
+        tabs always stays in view). Returns the inner frame; add f.outer to the notebook."""
+        outer = ttk.Frame(parent)
+        outer.rowconfigure(0, weight=1)
+        outer.columnconfigure(0, weight=1)
+        cv = tk.Canvas(outer, highlightthickness=0, borderwidth=0)
+        sb = ttk.Scrollbar(outer, orient='vertical', command=cv.yview)
+        cv.configure(yscrollcommand=sb.set)
+        cv.grid(row=0, column=0, sticky='nsew')
+        sb.grid(row=0, column=1, sticky='ns')
+        sb.grid_remove()
+        f = ttk.Frame(cv, padding=8)
         # when the panel is too narrow, grid squeezes the column with weight first: let that be
         # the grey hints (column 2), never the input boxes (column 1)
         f.columnconfigure(2, weight=1)
+        win = cv.create_window(0, 0, window=f, anchor='nw')
+
+        def sync(_=None):
+            cv.configure(scrollregion=(0, 0, f.winfo_reqwidth(), f.winfo_reqheight()))
+            if f.winfo_reqheight() > cv.winfo_height() > 1:
+                sb.grid()
+            else:
+                sb.grid_remove()
+                cv.yview_moveto(0)
+
+        def wheel(e):
+            if sb.winfo_ismapped():
+                cv.yview_scroll(int(-e.delta / 120) or (-1 if e.delta > 0 else 1), 'units')
+
+        f.bind('<Configure>', sync)
+        cv.bind('<Configure>', lambda e: (cv.itemconfigure(win, width=e.width), sync()))
+        outer.bind('<Enter>', lambda e: self.bind_all('<MouseWheel>', wheel))
+        outer.bind('<Leave>', lambda e: self.unbind_all('<MouseWheel>'))
+        f.outer = outer
+        self._forms.append((f, cv))
         return f
 
     def _row(self, f, r, label, key, width=8, tip=None):
@@ -469,7 +504,7 @@ class App(tk.Tk):
     # ------------------------------------------------------------------ tab: picture
     def _tab_picture(self, nb):
         f = self._form(nb)
-        nb.add(f, text='Picture')
+        nb.add(f.outer, text='Picture')
         self._section(f, 0, 'Turn')
         tf = ttk.Frame(f)
         tf.grid(row=1, column=0, columnspan=3, sticky='w')
@@ -529,7 +564,7 @@ class App(tk.Tk):
     # ------------------------------------------------------------------ tab: drawing
     def _tab_drawing(self, nb):
         f = self._form(nb)
-        nb.add(f, text='Drawing')
+        nb.add(f.outer, text='Drawing')
         self._section(f, 0, 'Dots')
         self._row(f, 1, 'Pen width mm', 'pen_mm', 6)
         ttk.Label(f, text='Stipples').grid(row=2, column=0, sticky='w')
@@ -592,7 +627,7 @@ class App(tk.Tk):
     # ------------------------------------------------------------------ tab: paper & board
     def _tab_board(self, nb):
         f = self._form(nb)
-        nb.add(f, text='Paper & board')
+        nb.add(f.outer, text='Paper & board')
         self._section(f, 0, 'Paper')
         ttk.Label(f, text='Size').grid(row=1, column=0, sticky='w')
         ttk.Combobox(f, textvariable=self.v['paper'], width=8, state='readonly',
@@ -631,7 +666,7 @@ class App(tk.Tk):
     # ------------------------------------------------------------------ tab: output
     def _tab_output(self, nb):
         f = self._form(nb)
-        nb.add(f, text='Output')
+        nb.add(f.outer, text='Output')
         self._row(f, 0, 'Name', 'name', 26)
         ttk.Label(f, text='empty = picture name + dots + paper', foreground='#777').grid(
             row=1, column=1, columnspan=2, sticky='w')
@@ -2097,6 +2132,8 @@ class App(tk.Tk):
             self.option_add('*TCombobox*Listbox.foreground', d['fg'])
             for c in self._canvases():
                 c.configure(background=d['board'] if c is self.cv_board else d['canvas'])
+            for _, cv in self._forms:
+                cv.configure(background=d['bg'])
             self.info.configure(background=d['panel'], foreground=d['fg'], insertbackground=d['fg'])
             self.recent_menu.configure(background=d['field'], foreground=d['fg'])
         else:
@@ -2104,6 +2141,8 @@ class App(tk.Tk):
             st.configure('Accent.TButton', foreground='#0b4a8b')
             for c, bg in self._light['canvas'].items():
                 c.configure(background=bg)
+            for _, cv in self._forms:
+                cv.configure(background=self._light['form'])
             self.info.configure(background=self._light['info'], foreground='black')
             self.recent_menu.configure(background='SystemMenu', foreground='SystemMenuText')
         self.sim.set_dark(dark) if hasattr(self.sim, 'set_dark') else None
