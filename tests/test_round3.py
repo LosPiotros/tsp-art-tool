@@ -120,3 +120,58 @@ def test_gui_drop_opens_picture_and_auto_crop(app, tmp_path):
     assert 0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1
     app._fill_recent()
     assert app.recent_menu.index('end') >= 1
+
+
+# --------------------------------------------------------------- 5, 16, 18: new styles
+NEW_STYLES = ('harmonograph', 'spiral_dots', 'art_spirograph', 'art_rose', 'art_dragon', 'art_koch')
+
+
+def test_new_styles_are_registered_and_bundled():
+    import styles
+    import style_registry
+    assert not style_registry.LOAD_ERRORS
+    for key in NEW_STYLES:
+        assert key in core.LINE_STYLES
+    for mod in ('harmonograph', 'spiral_dots', 'pattern_art'):
+        assert mod in styles.BUNDLED
+
+
+def test_new_styles_make_one_line_inside_the_picture():
+    g = make_face(300)
+    for key in NEW_STYLES:
+        c = core.compute(g, {**core.DEFAULTS, 'line_style': key, 'stipples': 4000,
+                             'generations': 5}, quick=True)
+        P = c['path_px']
+        assert len(P) > 50, key
+        assert (P >= 0).all() and (P[:, 0] <= c['W']).all() and (P[:, 1] <= c['H']).all(), key
+        assert c['jumps'].shape == (len(P) - 1,), key
+
+
+def test_pattern_art_works_on_a_blank_page():
+    from PIL import Image
+    blank = Image.new('L', (700, 990), 255)
+    for key in ('art_spirograph', 'art_rose', 'art_dragon', 'art_koch'):
+        s = {**core.DEFAULTS, 'line_style': key}
+        pl = core.place(core.compute(blank, s, quick=True), s)
+        assert not pl['info']['area_errors'], key
+        assert pl['info']['line_length_m'] > 0.3, key
+
+
+def test_pattern_art_gets_more_intricate_with_more_detail():
+    import importlib
+    art = importlib.import_module('styles.pattern_art')
+    for fn in (art.spirograph, art.rose, art.dragon, art.koch):
+        assert len(fn(100000)) >= len(fn(3000)), fn.__name__
+    K = art.koch(30000)
+    assert np.allclose(K[0], K[-1])                     # the snowflake closes
+
+
+def test_spiral_dots_darker_dots_get_bigger_spirals():
+    import importlib
+    sd = importlib.import_module('styles.spiral_dots')
+    dots = np.array([[10.0, 10.0], [30.0, 10.0], [50.0, 10.0]])
+    path, starts = sd.spirals_path(dots, np.array([0.0, 1.0, 0.0]))
+    light = path[starts[0]:starts[1]]
+    dark = path[starts[1]:starts[2]]
+    assert len(dark) > len(light)
+    assert np.linalg.norm(dark - dots[1], axis=1).max() > np.linalg.norm(light - dots[0], axis=1).max()

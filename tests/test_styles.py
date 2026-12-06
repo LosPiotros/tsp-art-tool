@@ -10,7 +10,7 @@ NEW = ['tree', 'scribble', 'circle_spiral', 'flowfield']
 
 def test_registry_lists_every_style_once():
     keys = R.keys()
-    assert len(keys) == len(set(keys)) == 12
+    assert len(keys) == len(set(keys)) == 18      # 12 + 6 from round 3 (2026-12-06)
     assert keys[:8] == ('flowing', 'classic', 'circles', 'cells', 'spiral', 'squiggle', 'hilbert',
                         'contour')                     # old order kept for the dropdown
     assert set(NEW) <= set(keys)
