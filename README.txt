@@ -1,25 +1,8 @@
 TSP art for the polargraph - picture in, finished G-code out
 ============================================================
 
-Files (keep them in the same folder):
-  tsp_gui.py      the window - start this one
-  tsp_core.py     the engine (also works on its own from the command line)
-  line_styles.py  spiral, squiggle rows, Hilbert curve, contour drawing, circles, cells
-  style_registry.py, styles\   the line styles; drop a new style file into styles\
-  machine.py      the plotter's geometry and firmware drawing area
-  history.py      undo / redo and the History tab
-  gallery.py      the Gallery tab (past drawings and their settings)
-  cncjs.py        the plotter link: send to the share, follow the plot, GRBL $$ check
-  models\         the face finder for "Face-aware detail"
-  project_file.py .tspart project files
-  plot_sim.py     the Plot simulator view
-  borders.py      decorative frames round the drawing
-  colour.py       colour layers (one drawing per pen)
-  tips.py         hover help for every setting
-  i18n.py         the Polish interface
-  ui_prefs.py     window preferences (recent files, theme, language, size)
-  win_drop.py     dropping files on the window
-  build_exe.bat   builds TSPArt.exe so you can start it with a double-click
+Files: keep the whole folder together. tsp_gui.py is the window (start this one);
+build_exe.bat builds TSPArt.exe. What every other file does: ARCHITECTURE.md.
 
 Setup
 -----

@@ -98,17 +98,11 @@ DEFAULTS: dict[str, Any] = {
     # placement (G-code coordinates, home = 0,0)
     'paper_center_x': 0.0,
     'paper_top_y': -37.0,
-    # machine
-    'm28': 645.0,
-    'm29': 174.4,
-    'area_x_margin': 60.0,    # firmware: X allowed from 60 to $28-60 (machine coords)
-    'area_y_min': 80.0,       # firmware Y_MIN (machine coords)
-    'tension_y': 150.0,       # above this machine Y the belts get very steep
-    'area_y_max': 500.0,      # firmware Y_MAX (machine coords)
+    # machine: m28, m29, drawing area, tension_y, accel, jdev. One table, in machine.MachineConfig;
+    # change the values there (keep in step with PROJECT_STATE section 2)
+    **MachineConfig().to_settings(),
     'feed': 1200.0,
     'feed_dark': 1200.0,      # speed by area: F in the darkest parts (= feed: one speed)
-    'accel': 100.0,
-    'jdev': 0.010,
     'pause_before': True,
     'home_at_end': False,
     # output

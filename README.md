@@ -24,7 +24,7 @@ Picture → dots (stippling) → shortest tour through the dots (TSP) → line s
 **Paper and machine**
 - Paper size, orientation, margin and position on the board; `$28`/`$29` and feed rate.
 - Slower feed in dark areas (speed by area).
-- **Safety check:** every point is compared with the firmware drawing area, and anything outside shows **NOT SAFE TO PLOT**.
+- **Safety check:** every point is compared with the firmware drawing area, and anything outside shows **NOT SAFE TO PLOT**. The area is the rectangle of the flashed build (20221230). Build 20261206 also refuses a belt-tension zone near the top, which the tool only warns about (steep-belt warning above machine Y 150): after flashing it, a line there can still get `error:33`.
 - Plot time estimate, line length, and long jumps highlighted in red.
 
 **Views**

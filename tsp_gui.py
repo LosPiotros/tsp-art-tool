@@ -1905,11 +1905,13 @@ class App(tk.Tk):
                     break
                 try:
                     self._handle(kind, data)
-                except Exception:
-                    # never let one bad message stop the window from updating
+                except Exception as e:
+                    # never let one bad message stop the window from updating; the exe has no
+                    # console, so the error itself goes on the status line
                     traceback.print_exc()
                     self._idle()
-                    self.status.configure(text=f'Internal error while handling "{kind}" - see the console')
+                    self.status.configure(text=f'Internal error while handling "{kind}": '
+                                               f'{type(e).__name__}: {e}'[:300])
         finally:
             self._ticks += 1
             if self._ticks % 3 == 0:

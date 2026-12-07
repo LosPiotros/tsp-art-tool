@@ -122,3 +122,34 @@ def test_language_choice_is_saved(app_pl, monkeypatch):
     monkeypatch.setattr(tsp_gui._messagebox, 'showinfo', lambda *a, **k: shown.append(a))
     app_pl._set_language('en')
     assert ui_prefs.load()['language'] == 'en' and shown
+
+
+# Polish texts whose English key the code builds at run time, so it never appears as one string
+# constant: t.capitalize() of 'portrait' / 'landscape', and the cut-out hint + the rembg hint.
+BUILT_AT_RUN_TIME = {
+    'Portrait', 'Landscape',
+    'Drag a Subject box, press Cut out. If it gets something\nwrong, paint Keep / Remove strokes '
+    'and press Cut out\nagain. Removed areas show pale red.\nAI button: pip install rembg',
+}
+
+
+def test_no_polish_text_for_english_that_is_gone():
+    """Editing an English text silently drops its Polish one (the window falls back to English).
+    Every PL key must still be a string in the code (adjacent literals count as one, which is why
+    this walks the syntax tree instead of searching the text)."""
+    import ast
+    import glob
+    import os
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    consts = set()
+    for path in glob.glob(os.path.join(root, '*.py')) + glob.glob(os.path.join(root, 'styles', '*.py')):
+        if os.path.basename(path) == 'i18n.py':
+            continue
+        with open(path, encoding='utf-8') as f:
+            tree = ast.parse(f.read())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                consts.update((node.value, node.value.strip()))
+    gone = [k for k in i18n.PL
+            if k not in consts and k.strip() not in consts and k not in BUILT_AT_RUN_TIME]
+    assert gone == [], 'PL entries whose English text is no longer in the code: %r' % gone

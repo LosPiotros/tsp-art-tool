@@ -130,7 +130,6 @@ PL = {
     'Getting started': 'Pierwsze kroki', 'Keyboard shortcuts': 'Skróty klawiszowe',
     '(nothing yet)': '(jeszcze nic)', 'Clear the list': 'Wyczyść listę',
     '↶ Undo': '↶ Cofnij', '↷ Redo': '↷ Ponów', 'No picture yet': 'Brak obrazu', 'Preset': 'Szablon',
-    'Restart the tool to switch the language.': 'Uruchom narzędzie ponownie, aby zmienić język.',
     '1  Picture': '1  Obraz', '2  Drawing': '2  Rysunek', '3  Paper': '3  Papier',
     '4  Generate': '4  Generuj', '5  Send': '5  Wyślij',
     'Ready': 'Gotowe', 'Working ... {p}': 'Pracuję ... {p}',

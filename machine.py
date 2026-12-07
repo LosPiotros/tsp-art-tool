@@ -17,6 +17,8 @@ GRBL_KEYS = {'m28': 28, 'm29': 29, 'accel': 120, 'jdev': 11}
 GRBL_MAX_FEED = 110          # $110 / $111: max rate mm/min (the plot speed must stay below it)
 
 
+# The defaults below are the live $$ (polargraph PROJECT_STATE.md section 2, which the
+# polargraph folder's tools\check_machine_values.py compares them with). tsp_core.DEFAULTS uses them.
 @dataclass(frozen=True)
 class MachineConfig:
     m28: float = 645.0           # $28 motor spacing
