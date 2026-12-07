@@ -5,7 +5,7 @@ Read this first.
 ## Files
 | File | Role |
 |---|---|
-| `tsp_core.py` | Engine, no GUI. Also a CLI for already-prepared images. |
+| `tsp_core.py` | Engine entry point, no GUI: re-exports every engine name (use `import tsp_core as core`, `core.<name>`) and the CLI for already-prepared images. The engine itself is split by stage (2026-12-08, code moved unchanged): `core_defaults.py` (settings, defaults, papers, style lists), `core_paper.py` (paper, placement, work/machine coordinates, area check, start/end points), `core_image.py` (picture prep, cut-out, faces, auto-crop, regions), `core_stipple.py` (density map, stippling), `core_route.py` (TSP / Hilbert / greedy route, jumps, smoothing, plot time), `core_export.py` (compute, previews, auto-tune, variants, G-code/SVG export), `core_layers.py` (colour layers). Each imports only from the ones before it in this list. |
 | `line_styles.py` | Line styles that are not a plain TSP path: spiral, squiggle rows, Hilbert curve, contour drawing, circles and Voronoi cells. No GUI. |
 | `history.py` | Undo/redo stack (`History`) and `Ref` (compare a mask by identity). Labels, `timeline()` and `jump()` for the History tab. No GUI. |
 | `style_registry.py`, `styles/` | Line-style plugins: `LineStyle(key, label, kind, make)`; every `styles/*.py` not starting with `_` is imported and calls `register()`. `styles.BUNDLED` lists them for the frozen exe (built with `--collect-submodules styles`). Kinds: `tsp` (dots → path), `loop`, `pattern` (no dots; `skip_white` leaves out white background). |
