@@ -318,3 +318,30 @@ def test_project_uses_its_own_picture_when_the_file_changed(app, tmp_path, monke
     app._open_project()
     assert app.v['image'].get() != str(path)
     assert open(app.v['image'].get(), 'rb').read() != path.read_bytes()
+
+
+def test_style_picker(app, tmp_path):
+    app._open_style_picker()                          # no picture yet: says so, no window
+    assert app.boxes and app.boxes[-1][0] == 'showinfo' and getattr(app, 'style_win', None) is None
+    photo, _ = make_photo(400)
+    path = tmp_path / 'p.png'
+    photo.save(path)
+    app._open_picture(str(path))
+    pump(app, lambda: app.prepared_small is not None)
+    app._open_style_picker()
+    import core_fields
+    keys = [st['key'] for st in core_fields.styles()]
+    assert set(app.style_tiles) == set(keys)
+    assert sum(len(v) for v in app.style_tiles.values()) == len(keys) + 3    # 3 recommended, shown twice
+    pump(app, lambda: all(lbl.cget('image') for v in app.style_tiles.values() for lbl in v), timeout=300)
+    app._style_chosen('scribble')
+    s = app._settings()
+    assert s['line_style'] == 'scribble' and app.style_win is None
+
+
+def test_signature_settings_in_the_window(app):
+    app.v['signature'].set('AK 2026')
+    app.v['signature_font'].set('Plain')
+    app.v['signature_at'].set('Bottom left')
+    s = app._settings()
+    assert (s['signature'], s['signature_font'], s['signature_at']) == ('AK 2026', 'plain', 'left')

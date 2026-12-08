@@ -398,6 +398,8 @@ class DrawingMixin:
             self._quick_arrived(*data)
         elif kind == 'variant':
             self._variant_arrived(*data)
+        elif kind == 'style_tile':
+            self._style_tile_arrived(*data)
         elif kind == 'call':
             data[0](data[1])
 

@@ -536,4 +536,13 @@ PL.update({
     'The subject is on white: a clean outline round it, dots inside.':
         'Postać jest na białym tle: czysty obrys wokół niej, kropki w środku.',
     'Bold lines for its outline and features.': 'Wyraźne linie konturu i rysów.',
+    'Choose a style': 'Wybierz styl',
+    'Open a picture first: the previews show it in each style.': 'Najpierw otwórz obraz: podglądy pokazują go w każdym stylu.',
+    'Suits this picture': 'Pasuje do tego obrazu',
+    'Choose...': 'Wybierz...',
+    'Signature': 'Podpis', 'Signature size mm': 'Wielkość podpisu mm', 'Signature letters': 'Litery podpisu',
+    'Signature place': 'Miejsce podpisu', 'Handwriting': 'Pismo odręczne', 'Plain': 'Proste',
+    'Bottom right': 'Na dole po prawej', 'Bottom left': 'Na dole po lewej',
+    'in the same line, under the drawing': 'tą samą linią, pod rysunkiem',
+    'working ...': 'pracuję ...',
 })

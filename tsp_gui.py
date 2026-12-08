@@ -22,6 +22,7 @@ import gui_picture
 import gui_render
 import gui_library
 import gui_look
+import gui_styles
 from concurrent.futures import ThreadPoolExecutor
 from tkinter import filedialog, ttk
 from tkinter import messagebox as _messagebox
@@ -55,7 +56,9 @@ TITLE = 'TSP art for the polargraph'
 # settings shown in a drop-down by a readable label but stored as a short key
 BASE_LABELLED = {'start_at': core.ENDPOINTS, 'end_at': core.ENDPOINTS, 'line_style': core.LINE_STYLE_LABELS,
             'line_style2': core.LINE_STYLE2_LABELS,
-            'smooth': core.SMOOTH_LABELS, 'tone_model': core.TONE_LABELS, 'border': borders.LABELS}
+            'smooth': core.SMOOTH_LABELS, 'tone_model': core.TONE_LABELS, 'border': borders.LABELS,
+            'signature_font': {'Handwriting': 'script', 'Plain': 'plain'},
+            'signature_at': {'Bottom right': 'right', 'Bottom left': 'left'}}
 LABELLED = dict(BASE_LABELLED)   # the labels in the window's language (set when the window opens)
 # dialogs with their title and message in the window's language
 messagebox = i18n.Dialogs(_messagebox)
@@ -63,7 +66,8 @@ simpledialog = i18n.Dialogs(_simpledialog)
 TONE_KEYS = ('soft', 'brightness', 'contrast', 'sharpen', 'black', 'white')  # picture tone sliders
 # settings that move the line on the board: a result needs Re-export after a change
 PLACEMENT_KEYS = ('paper', 'orientation', 'custom_w', 'custom_h', 'margin', 'paper_center_x',
-                  'paper_top_y', 'm28', 'm29', 'border', 'border_gap')
+                  'paper_top_y', 'm28', 'm29', 'border', 'border_gap', 'signature', 'signature_size',
+                  'signature_font', 'signature_at')
 PRESET_KEYS = [k for k in core.DEFAULTS if k not in ('image', 'name')]
 BUILTIN_PRESETS = {
     'A4 - 0.1 mm pen': {},
@@ -130,7 +134,8 @@ from gui_picture import PictureMixin  # noqa: E402
 from gui_render import DrawingMixin  # noqa: E402
 from gui_library import LibraryMixin  # noqa: E402
 from gui_look import LookMixin  # noqa: E402
-for _part in (gui_tabs, gui_picture, gui_render, gui_library, gui_look):
+from gui_styles import StylePickerMixin  # noqa: E402
+for _part in (gui_tabs, gui_picture, gui_render, gui_library, gui_look, gui_styles):
     _part.G = sys.modules[__name__]
 
 
@@ -311,7 +316,7 @@ def setting_var(key, value):
     return tk.StringVar(value=str(value))
 
 
-class App(TabsMixin, PictureMixin, DrawingMixin, LibraryMixin, LookMixin, tk.Tk):
+class App(TabsMixin, PictureMixin, DrawingMixin, LibraryMixin, LookMixin, StylePickerMixin, tk.Tk):
     def __init__(self):
         super().__init__()
         self.title(TITLE)

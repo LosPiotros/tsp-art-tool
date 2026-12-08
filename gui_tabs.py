@@ -126,6 +126,9 @@ class TabsMixin:
             ttk.Label(f, text=lab).grid(row=12 + i + (i > 0), column=0, sticky='w', pady=2)
             ttk.Combobox(f, textvariable=self.v[key], values=list(G.LABELLED[key]), state='readonly',
                          width=24).grid(row=12 + i + (i > 0), column=1, columnspan=2, sticky='w')
+            if key == 'line_style':
+                ttk.Button(f, text='Choose...', command=self._open_style_picker).grid(
+                    row=12, column=3, sticky='w', padx=(4, 0))
         ttk.Label(f, text='Second style').grid(row=13, column=0, sticky='w', pady=2)
         ttk.Combobox(f, textvariable=self.v['line_style2'], values=list(G.LABELLED['line_style2']),
                      state='readonly', width=24).grid(row=13, column=1, columnspan=2, sticky='w')
@@ -169,24 +172,30 @@ class TabsMixin:
         ttk.Combobox(f, textvariable=self.v['border'], values=list(G.LABELLED['border']), state='readonly',
                      width=20).grid(row=6, column=1, columnspan=2, sticky='w')
         self._row(f, 7, 'Gap to border mm', 'border_gap', 7, 'frame hugs the picture')
+        self._row(f, 8, 'Signature', 'signature', 20, 'in the same line, under the drawing')
+        self._row(f, 9, 'Signature size mm', 'signature_size', 7)
+        for r, (lab, key) in enumerate((('Signature letters', 'signature_font'), ('Signature place', 'signature_at'))):
+            ttk.Label(f, text=lab).grid(row=10 + r, column=0, sticky='w', pady=2)
+            ttk.Combobox(f, textvariable=self.v[key], values=list(G.LABELLED[key]), state='readonly',
+                         width=20).grid(row=10 + r, column=1, columnspan=2, sticky='w')
         self.v['paper'].trace_add('write', lambda *_: self._update_paper_state())
 
-        self._section(f, 8, 'Placement (G-code coordinates, home = 0,0)')
-        self._row(f, 9, 'Paper centre X', 'paper_center_x', 7, '0 = under home')
-        self._row(f, 10, 'Paper top edge Y', 'paper_top_y', 7, 'your translate: -37')
+        self._section(f, 12, 'Placement (G-code coordinates, home = 0,0)')
+        self._row(f, 13, 'Paper centre X', 'paper_center_x', 7, '0 = under home')
+        self._row(f, 14, 'Paper top edge Y', 'paper_top_y', 7, 'your translate: -37')
 
-        self._section(f, 11, 'Machine')
-        self._row(f, 12, '$28 motor spacing', 'm28', 7)
-        self._row(f, 13, '$29 home below motors', 'm29', 7)
-        self._row(f, 14, 'Area bottom (machine Y)', 'area_y_max', 7, 'firmware: 500')
-        self._row(f, 15, 'Feed F mm/min', 'feed', 7)
-        self._row(f, 16, 'Feed in darkest areas', 'feed_dark', 7, 'speed by area; = Feed: off')
-        self._row(f, 17, '$120/$121 accel', 'accel', 7, 'time estimate')
-        self._row(f, 18, '$11 junction dev.', 'jdev', 7, 'time estimate')
+        self._section(f, 15, 'Machine')
+        self._row(f, 16, '$28 motor spacing', 'm28', 7)
+        self._row(f, 17, '$29 home below motors', 'm29', 7)
+        self._row(f, 18, 'Area bottom (machine Y)', 'area_y_max', 7, 'firmware: 500')
+        self._row(f, 19, 'Feed F mm/min', 'feed', 7)
+        self._row(f, 20, 'Feed in darkest areas', 'feed_dark', 7, 'speed by area; = Feed: off')
+        self._row(f, 21, '$120/$121 accel', 'accel', 7, 'time estimate')
+        self._row(f, 22, '$11 junction dev.', 'jdev', 7, 'time estimate')
         ttk.Checkbutton(f, text='Pause at the start point to insert the pen (M0)',
-                        variable=self.v['pause_before']).grid(row=19, column=0, columnspan=3, sticky='w')
+                        variable=self.v['pause_before']).grid(row=23, column=0, columnspan=3, sticky='w')
         ttk.Checkbutton(f, text='At the end: pause, then go home (remove the pen)',
-                        variable=self.v['home_at_end']).grid(row=20, column=0, columnspan=3, sticky='w')
+                        variable=self.v['home_at_end']).grid(row=24, column=0, columnspan=3, sticky='w')
 
     # ------------------------------------------------------------------ tab: output
     def _tab_output(self, nb):
