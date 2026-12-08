@@ -51,6 +51,13 @@ def fields():
         _field('border', 'Frame', 'paper', 'choice', choices=[[k, k.capitalize()] for k in borders.DEPTH],
            advanced=True),
         _field('border_gap', 'Frame gap', 'paper', 'float', 0, 50, 1, 'mm', advanced=True),
+        _field('signature', 'Signature', 'paper', 'text', advanced=True,
+           help='Your name or initials, written under the drawing in the same line. Empty = none.'),
+        _field('signature_size', 'Signature size', 'paper', 'float', 3, 20, 0.5, 'mm', advanced=True),
+        _field('signature_font', 'Signature letters', 'paper', 'choice', advanced=True,
+           choices=[['script', 'Handwriting'], ['plain', 'Plain']]),
+        _field('signature_at', 'Signature place', 'paper', 'choice', advanced=True,
+           choices=[['right', 'Bottom right'], ['left', 'Bottom left']]),
         # my plotter. Polargraph G-code: X = 0 midway between the motors, Y = 0 at home, Y grows
         # downwards. Flatbed: the bed from its top-left corner, Y down (the G-code flips Y when y_up).
         _field('machine', 'Kind of plotter', 'plotter', 'choice',

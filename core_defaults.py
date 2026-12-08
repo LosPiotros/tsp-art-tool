@@ -71,6 +71,10 @@ DEFAULTS: dict[str, Any] = {
     'margin': 10.0,
     'border': 'off',          # frame round the drawing: off / plain / double / wavy / meander
     'border_gap': 5.0,        # mm between the frame and the drawing
+    'signature': '',          # name or initials written in the same line ('' = none)
+    'signature_size': 5.0,    # mm, height of a capital letter
+    'signature_font': 'script',   # script / plain (Hershey single-stroke fonts)
+    'signature_at': 'right',  # under the drawing: right / left
     # placement (G-code coordinates, home = 0,0)
     'paper_center_x': 0.0,
     'paper_top_y': -37.0,

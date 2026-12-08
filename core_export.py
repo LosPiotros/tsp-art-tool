@@ -10,6 +10,7 @@ from PIL import Image, ImageDraw
 from scipy.ndimage import gaussian_filter
 
 import borders
+import signature
 import colour
 import style_registry
 from machine import MachineConfig
@@ -345,6 +346,14 @@ def write_svg(path, P, pw, ph, pen_mm):
         f.write('"/>\n</svg>\n')
 
 
+def _spread(values, added):
+    """Per-point values for a line that got points inserted (mask `added`): inserted points
+    take the value 0 (the speed of a light area)."""
+    out = np.zeros(len(added))
+    out[~added] = values
+    return out
+
+
 def place(comp, s):
     """Fit a computed path on the paper and board. Fast - use it to re-place without recomputing."""
     s = {**DEFAULTS, **s}
@@ -365,6 +374,15 @@ def place(comp, s):
         P_paper, tone = sm[:, :2], sm[:, 2]
     else:
         P_paper = smooth_line(P_raw, s['smooth'])
+    sig, sig_w = signature.signature_line(str(s['signature']).strip(), s['signature_font'],
+                                          float(s['signature_size']))
+    if sig is not None:         # after smoothing, so the letters keep their shape
+        under = border_box(s, rect) if frame is not None else rect
+        S = signature.place_signature(sig, sig_w, float(s['signature_size']), under, (pw, ph),
+                                      s['signature_at'])
+        P_paper, added = signature.splice(P_paper, S)
+        if tone is not None:
+            tone = _spread(tone, added)
     feeds = point_feeds(tone, s)
     P_work = paper_to_work(P_paper, s)
     errors, warns = check_area(P_work, s)
@@ -449,6 +467,10 @@ def check_settings(s):
         problems.append('Line style must be one of: ' + ', '.join(LINE_STYLES) + '.')
     if s['line_style2'] != 'none' and s['line_style2'] not in LINE_STYLES:
         problems.append('Second line style must be none or one of: ' + ', '.join(LINE_STYLES) + '.')
+    if not 3 <= float(s['signature_size']) <= 20:
+        problems.append('Signature size must be from 3 to 20 mm.')
+    if s['signature_font'] not in signature.FONTS or s['signature_at'] not in ('right', 'left'):
+        problems.append('Signature letters must be script or plain, and its place right or left.')
     if s['margin'] < 0:
         problems.append('The margin cannot be negative.')
     try:
