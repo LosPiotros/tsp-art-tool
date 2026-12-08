@@ -1,0 +1,25 @@
+# On a tag like v2026.12.31: build TSPArt.exe and attach it to a GitHub release (pre-release).
+name: release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install numpy scipy pillow opencv-python pyinstaller
+      # same options as build_exe.bat
+      - run: python -m PyInstaller --noconfirm --onefile --windowed --name TSPArt --exclude-module rembg --exclude-module onnxruntime --exclude-module pytest --collect-submodules styles --add-data "models;models" tsp_gui.py
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --prerelease --title "TSP art tool $GITHUB_REF_NAME (Windows)" --notes "Built from $GITHUB_SHA. Download TSPArt.exe and double-click it."
+          gh release upload "$GITHUB_REF_NAME" dist/TSPArt.exe --clobber

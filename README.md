@@ -1,5 +1,7 @@
 # TSP art tool
 
+[![tests](https://github.com/LosPiotros/tsp-art-tool/actions/workflows/tests.yml/badge.svg)](https://github.com/LosPiotros/tsp-art-tool/actions/workflows/tests.yml)
+
 **Polargraph project:** **TSP art tool** · [Android app](https://github.com/LosPiotros/tsp-art-android) · [grbl firmware](https://github.com/LosPiotros/polargraph-grbl) · [Raspberry Pi side](https://github.com/LosPiotros/polargraph-pi)
 
 A Windows program that turns a photo into **one continuous line** and writes it as G-code for a
@@ -73,4 +75,6 @@ Then follow the steps along the top of the window:
 - Tests: `pip install pytest`, then `python -m pytest -q tests`
 - Build the exe: `.\build_exe.bat` makes `dist\TSPArt.exe`
 
-Sample photo: NASA, public domain.
+## Licence
+
+[MIT](LICENSE). Third-party parts: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Sample photo: NASA, public domain.
