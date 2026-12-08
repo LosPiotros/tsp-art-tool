@@ -37,6 +37,9 @@ def fields():
            help='Lower keeps texture in black areas.', advanced=True),
         _field('detail', 'Detail boost', 'drawing', 'bool', help='Brings out local detail (CLAHE).', advanced=True),
         _field('pen_mm', 'Pen width', 'drawing', 'float', 0.05, 2, 0.05, 'mm', advanced=True),
+        _field('pens', 'Colour pens', 'drawing', 'text', advanced=True,
+           help='Colour layers: your pens in plotting order, e.g. "black, red, blue". One line and one '
+                'G-code file per pen. Empty = one pen.'),
         _field('smooth', 'Round the corners', 'drawing', 'choice', choices=pick(core_defaults.SMOOTH_LABELS), advanced=True),
         _field('start_at', 'Start the line', 'drawing', 'choice', choices=pick(core_defaults.ENDPOINTS), advanced=True),
         _field('end_at', 'End the line', 'drawing', 'choice', choices=pick(core_defaults.ENDPOINTS), advanced=True),
