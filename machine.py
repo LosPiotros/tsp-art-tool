@@ -1,4 +1,8 @@
-"""machine.py - the polargraph's geometry and firmware limits in one place.
+"""machine.py - the plotter's geometry and firmware limits in one place.
+
+Two kinds of machine: 'polargraph' (a pen hanging from two motors, the default) and 'xy' (a
+flatbed pen plotter). Both draw the same one continuous line; only the geometry and the safe area
+differ.
 
 MachineConfig is read from the tool's settings (from_settings), checked (problems), and used
 to convert G-code coordinates to machine coordinates and check the firmware drawing area.
@@ -6,6 +10,8 @@ from_grbl() reads the answer to GRBL's $$ command, for the settings sync with CN
 
 Machine coordinates: (0, 0) is the left motor, X to the right, Y down, in mm.
 G-code (work) coordinates: X = 0 is the middle between the motors, Y = 0 is home ($29).
+Flatbed ('xy'): machine and work coordinates are the bed, (0, 0) at its top-left corner, Y down.
+The G-code itself has Y up from the bottom-left corner when y_up is set (most GRBL plotters).
 """
 import re
 from dataclasses import dataclass, fields, replace
@@ -29,11 +35,20 @@ class MachineConfig:
     tension_y: float = 150.0     # above this the belts get very steep
     accel: float = 100.0         # $120 / $121
     jdev: float = 0.010          # $11
+    machine: str = 'polargraph'  # 'polargraph' or 'xy' (flatbed)
+    bed_w: float = 300.0         # flatbed: the area the pen can reach, mm
+    bed_h: float = 220.0
+    y_up: bool = True            # flatbed: G-code Y grows upwards from the bottom-left corner
+
+    @property
+    def xy(self):
+        return self.machine == 'xy'
 
     @classmethod
     def from_settings(cls, s):
-        names = {f.name for f in fields(cls)}
-        return cls(**{k: float(v) for k, v in s.items() if k in names})
+        types = {f.name: f.type for f in fields(cls)}
+        conv = {str: str, bool: _as_bool, 'str': str, 'bool': _as_bool}
+        return cls(**{k: conv.get(types[k], float)(v) for k, v in s.items() if k in types})
 
     def to_settings(self):
         return {f.name: getattr(self, f.name) for f in fields(self)}
@@ -41,6 +56,14 @@ class MachineConfig:
     def problems(self):
         """Plain-language problems (empty list = fine)."""
         out = []
+        if self.machine not in MACHINES:
+            return [f'Unknown machine kind "{self.machine}".']
+        if self.xy:
+            if self.bed_w <= 0 or self.bed_h <= 0:
+                out.append('The bed width and height must be more than 0.')
+            if self.accel <= 0 or self.jdev <= 0:
+                out.append('Acceleration and junction deviation must be above 0.')
+            return out
         if self.m28 <= 2 * self.area_x_margin:
             out.append(f'$28 (motor spacing) must be more than twice the area X margin '
                        f'({2 * self.area_x_margin:.0f} mm).')
@@ -55,25 +78,56 @@ class MachineConfig:
     @property
     def x_range(self):
         """Machine X the firmware allows: (low, high)."""
+        if self.xy:
+            return 0.0, self.bed_w
         return self.area_x_margin, self.m28 - self.area_x_margin
 
     @property
+    def y_range(self):
+        """Machine Y the firmware allows: (top, bottom)."""
+        return (0.0, self.bed_h) if self.xy else (self.area_y_min, self.area_y_max)
+
+    @property
     def home(self):
+        """Where the pen is at G-code X0 Y0, in machine coordinates."""
+        if self.xy:
+            return 0.0, (self.bed_h if self.y_up else 0.0)
         return self.m28 / 2, self.m29
 
+    @property
+    def home_work(self):
+        """The same point in work coordinates."""
+        return self.home if self.xy else (0.0, 0.0)
+
     def work_to_machine(self, P):
+        if self.xy:
+            return np.asarray(P, float)
         return np.asarray(P, float) + [self.m28 / 2, self.m29]
+
+    def to_gcode(self, P):
+        """Work coordinates -> the numbers written in the G-code."""
+        P = np.asarray(P, float)
+        if self.xy and self.y_up:
+            return np.c_[P[:, 0], self.bed_h - P[:, 1]]
+        return P
 
     def inside(self, x0, y0, x1, y1):
         """True when the machine-coordinate box is inside the firmware drawing area."""
         lo, hi = self.x_range
-        return x0 >= lo and x1 <= hi and y0 >= self.area_y_min and y1 <= self.area_y_max
+        top, bottom = self.y_range
+        return x0 >= lo and x1 <= hi and y0 >= top and y1 <= bottom
 
     def check_area(self, P_work):
         """Compare every point with the firmware's drawing area. Returns (errors, warnings)."""
         M = self.work_to_machine(P_work)
         x_lo, x_hi = self.x_range
         errors, warns = [], []
+        if self.xy:
+            out = int(((M[:, 0] < 0) | (M[:, 0] > self.bed_w) | (M[:, 1] < 0) | (M[:, 1] > self.bed_h)).sum())
+            if out:
+                errors.append(f'{out} points are outside the plotter bed ({self.bed_w:.0f} x '
+                              f'{self.bed_h:.0f} mm). The plotter would hit its end stops.')
+            return errors, warns
         refused = 'The firmware refuses these moves with error:33.'
         nx = int(((M[:, 0] < x_lo) | (M[:, 0] > x_hi)).sum())
         ny = int((M[:, 1] < self.area_y_min).sum())
@@ -94,9 +148,46 @@ class MachineConfig:
         return errors, warns
 
     def with_grbl(self, values):
-        """A copy with the values read from GRBL ($ number -> value) filled in."""
+        """A copy with the values read from GRBL ($ number -> value) filled in (the polargraph
+        firmware's $28/$29; on a flatbed only the motion values)."""
+        if self.xy:
+            values = {n: v for n, v in values.items() if n not in (28, 29)}
         upd = {k: values[n] for k, n in GRBL_KEYS.items() if n in values}
         return replace(self, **upd)
+
+
+MACHINES = ('polargraph', 'xy')
+
+
+def _as_bool(v):
+    return v if isinstance(v, bool) else str(v).strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+# Starting points for "My plotter". Values not named keep the polargraph defaults above.
+PROFILES = {
+    'polargraph': ('Hanging plotter (polargraph)', 'Two motors on a wall or board, the pen hangs from belts.',
+                   {'machine': 'polargraph'}),
+    'xy_a4': ('Flatbed plotter, A4 size', 'A GRBL pen plotter with a 300 x 220 mm bed, origin bottom left.',
+              {'machine': 'xy', 'bed_w': 300.0, 'bed_h': 220.0, 'y_up': True}),
+    'xy_a3': ('Flatbed plotter, A3 size', 'A GRBL pen plotter with a 430 x 300 mm bed, origin bottom left.',
+              {'machine': 'xy', 'bed_w': 430.0, 'bed_h': 300.0, 'y_up': True}),
+}
+
+
+def profile_settings(key):
+    """The machine values of a profile (every MachineConfig field)."""
+    return {**MachineConfig().to_settings(), **PROFILES[key][2]}
+
+
+def centred_paper(m, paper_wh):
+    """paper_center_x / paper_top_y that put a paper of this size in the middle of the safe area
+    (on a polargraph: the middle of the X range, the top just below the steep-belt zone)."""
+    pw, ph = paper_wh
+    if m.xy:
+        return {'paper_center_x': round(m.bed_w / 2, 1), 'paper_top_y': round((m.bed_h - ph) / 2, 1)}
+    top = max(m.area_y_min, m.tension_y)
+    return {'paper_center_x': round((sum(m.x_range) / 2) - m.m28 / 2, 1),
+            'paper_top_y': round(top + max(0.0, (m.area_y_max - top - ph) / 2) - m.m29, 1)}
 
 
 def parse_grbl_settings(text):

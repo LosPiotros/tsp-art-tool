@@ -4,6 +4,7 @@ Part of the TSP engine; tsp_core re-exports everything here, so use core.<name> 
 import numpy as np
 
 import borders
+import machine
 from machine import MachineConfig
 
 from core_defaults import DEFAULTS, PAPERS, REF_AREA, REF_PEN, REF_STIPPLES
@@ -55,6 +56,23 @@ def paper_to_work(P, s):
 
 def work_to_machine(P, s):
     return MachineConfig.from_settings(s).work_to_machine(P)
+
+
+def apply_profile(key, s):
+    """The settings that change when "My plotter" starts from a machine profile: its machine
+    values, and where the paper goes. A polargraph gets the default placement back; on a flatbed
+    the paper is centred on the bed, turned sideways if it only fits that way."""
+    from core_defaults import DEFAULTS
+    out = machine.profile_settings(key)
+    m = MachineConfig.from_settings(out)
+    if not m.xy:
+        return {**out, 'paper_center_x': DEFAULTS['paper_center_x'], 'paper_top_y': DEFAULTS['paper_top_y']}
+    s2 = {**s, **out}
+    pw, ph = paper_size(s2)
+    if (pw > m.bed_w or ph > m.bed_h) and ph <= m.bed_w and pw <= m.bed_h:
+        out['orientation'] = 'landscape' if s2.get('orientation', 'portrait') == 'portrait' else 'portrait'
+        pw, ph = ph, pw
+    return {**out, **machine.centred_paper(m, (pw, ph))}
 
 
 def suggest_stipples(s, aspect):
@@ -112,7 +130,8 @@ def _endpoint_target(pts, where, W, H, s):
     if where == 'home':
         sc, ox, oy = fit_params(W, H, s)
         pw, _ = paper_size(s)
-        home_paper = np.array([pw / 2 - float(s['paper_center_x']), -float(s['paper_top_y'])])
+        home_paper = (np.array(MachineConfig.from_settings(s).home_work)
+                      - [float(s['paper_center_x']) - pw / 2, float(s['paper_top_y'])])
         target = (home_paper - [ox, oy]) / sc
     else:
         target = {'bottom': [mid[0], hi[1]], 'top': [mid[0], lo[1]],

@@ -278,7 +278,7 @@ def _gcode_start(P_work, s, feeds=None):
     """The points the G-code draws (rounded to 0.01 mm, repeats dropped), their feeds, which
     input points were kept, and the header lines. Shared by gcode_lines and
     gcode_line_numbers so the plot simulator's line numbers always match the file."""
-    R = np.round(P_work, 2)
+    R = np.round(MachineConfig.from_settings(s).to_gcode(P_work), 2)
     keep = np.r_[True, np.any(np.diff(R, axis=0) != 0, axis=1)]
     R = R[keep]
     F = None if feeds is None else np.asarray(feeds)[keep]
@@ -368,6 +368,7 @@ def place(comp, s):
     feeds = point_feeds(tone, s)
     P_work = paper_to_work(P_paper, s)
     errors, warns = check_area(P_work, s)
+    G = MachineConfig.from_settings(s).to_gcode(P_work)
     seg = np.linalg.norm(np.diff(P_paper, axis=0), axis=1)
     size = P_paper.max(0) - P_paper.min(0)
     info = {
@@ -380,10 +381,10 @@ def place(comp, s):
         'long_jumps_m': round(float(np.linalg.norm(np.diff(P_raw, axis=0), axis=1)[jumps].sum()) / 1000, 2),
         'estimated_plot_min': round(plot_minutes(P_paper, float(s['feed']) if feeds is None else feeds,
                                                  float(s['accel']), float(s['jdev']))),
-        'gcode_x_range': f'{P_work[:, 0].min():.1f} .. {P_work[:, 0].max():.1f}',
-        'gcode_y_range': f'{P_work[:, 1].min():.1f} .. {P_work[:, 1].max():.1f}',
-        'start_point': f'X{P_work[0, 0]:.1f} Y{P_work[0, 1]:.1f}',
-        'end_point': f'X{P_work[-1, 0]:.1f} Y{P_work[-1, 1]:.1f}',
+        'gcode_x_range': f'{G[:, 0].min():.1f} .. {G[:, 0].max():.1f}',
+        'gcode_y_range': f'{G[:, 1].min():.1f} .. {G[:, 1].max():.1f}',
+        'start_point': f'X{G[0, 0]:.1f} Y{G[0, 1]:.1f}',
+        'end_point': f'X{G[-1, 0]:.1f} Y{G[-1, 1]:.1f}',
         'area_errors': errors,
         'area_warnings': warns,
     }

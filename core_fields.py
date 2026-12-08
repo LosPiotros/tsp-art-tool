@@ -8,9 +8,15 @@ import borders
 import core_defaults
 
 
-def _field(key, label, group, kind, lo=None, hi=None, step=None, unit='', help='', choices=None, advanced=False):
+def _field(key, label, group, kind, lo=None, hi=None, step=None, unit='', help='', choices=None, advanced=False,
+           show_if=None):
+    """show_if: {other key: [values]} - the field is only shown while that setting has one of them."""
     return {'key': key, 'label': label, 'group': group, 'kind': kind, 'min': lo, 'max': hi, 'step': step,
-            'unit': unit, 'help': help, 'choices': choices, 'advanced': advanced}
+            'unit': unit, 'help': help, 'choices': choices, 'advanced': advanced, 'show_if': show_if}
+
+
+POLAR = {'machine': ['polargraph']}
+FLATBED = {'machine': ['xy']}
 
 
 def fields():
@@ -45,21 +51,30 @@ def fields():
         _field('border', 'Frame', 'paper', 'choice', choices=[[k, k.capitalize()] for k in borders.DEPTH],
            advanced=True),
         _field('border_gap', 'Frame gap', 'paper', 'float', 0, 50, 1, 'mm', advanced=True),
-        # my plotter (G-code: X = 0 midway between the motors, Y = 0 at home, Y grows downwards)
-        _field('m28', 'Motor spacing ($28)', 'plotter', 'number', 100, 5000, unit='mm',
+        # my plotter. Polargraph G-code: X = 0 midway between the motors, Y = 0 at home, Y grows
+        # downwards. Flatbed: the bed from its top-left corner, Y down (the G-code flips Y when y_up).
+        _field('machine', 'Kind of plotter', 'plotter', 'choice',
+           choices=[['polargraph', 'Hanging plotter (polargraph)'], ['xy', 'Flatbed plotter']]),
+        _field('bed_w', 'Bed width', 'plotter', 'number', 50, 3000, unit='mm', show_if=FLATBED,
+           help='How far the pen can move left to right.'),
+        _field('bed_h', 'Bed height', 'plotter', 'number', 50, 3000, unit='mm', show_if=FLATBED,
+           help='How far the pen can move front to back.'),
+        _field('y_up', 'Y = 0 is at the bottom', 'plotter', 'bool', show_if=FLATBED,
+           help='On most plotters Y grows away from you. Turn off if Y = 0 is at the top.'),
+        _field('m28', 'Motor spacing ($28)', 'plotter', 'number', 100, 5000, unit='mm', show_if=POLAR,
            help='Distance between the two motor pulleys.'),
-        _field('m29', 'Home below the motors ($29)', 'plotter', 'number', 10, 3000, unit='mm',
+        _field('m29', 'Home below the motors ($29)', 'plotter', 'number', 10, 3000, unit='mm', show_if=POLAR,
            help='From the pulley line down to the pen at home.'),
-        _field('area_x_margin', 'Keep away from each side', 'plotter', 'number', 0, 1000, unit='mm',
+        _field('area_x_margin', 'Keep away from each side', 'plotter', 'number', 0, 1000, unit='mm', show_if=POLAR,
            help='Machine X allowed from this to motor spacing minus this.'),
-        _field('area_y_min', 'Highest point (machine Y)', 'plotter', 'number', 0, 3000, unit='mm'),
-        _field('area_y_max', 'Lowest point (machine Y)', 'plotter', 'number', 10, 5000, unit='mm'),
-        _field('tension_y', 'Steep belts above (machine Y)', 'plotter', 'number', 0, 3000, unit='mm',
+        _field('area_y_min', 'Highest point (machine Y)', 'plotter', 'number', 0, 3000, unit='mm', show_if=POLAR),
+        _field('area_y_max', 'Lowest point (machine Y)', 'plotter', 'number', 10, 5000, unit='mm', show_if=POLAR),
+        _field('tension_y', 'Steep belts above (machine Y)', 'plotter', 'number', 0, 3000, unit='mm', show_if=POLAR,
            help='Warns when the drawing goes above this.'),
         _field('paper_center_x', 'Paper centre X', 'plotter', 'number', -3000, 3000, unit='mm',
-           help='G-code X of the paper centre (0 = midway between the motors).'),
+           help='X of the paper centre: on a polargraph 0 is midway between the motors, on a flatbed the left edge of the bed.'),
         _field('paper_top_y', 'Paper top edge Y', 'plotter', 'number', -3000, 3000, unit='mm',
-           help='G-code Y of the top edge (0 = home, negative is above home).'),
+           help='Y of the top edge: on a polargraph 0 is home (negative is above), on a flatbed the far edge of the bed.'),
         _field('feed', 'Drawing speed', 'plotter', 'number', 50, 20000, unit='mm/min'),
         _field('feed_dark', 'Speed in dark areas', 'plotter', 'number', 50, 20000, unit='mm/min',
            help='Same as the drawing speed = one speed everywhere.'),
