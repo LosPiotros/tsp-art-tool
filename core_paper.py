@@ -60,13 +60,14 @@ def work_to_machine(P, s):
 
 def apply_profile(key, s):
     """The settings that change when "My plotter" starts from a machine profile: its machine
-    values, and where the paper goes. A polargraph gets the default placement back; on a flatbed
+    values, and where the paper goes. A polargraph gets the default placement (and orientation) back; on a flatbed
     the paper is centred on the bed, turned sideways if it only fits that way."""
     from core_defaults import DEFAULTS
     out = machine.profile_settings(key)
     m = MachineConfig.from_settings(out)
     if not m.xy:
-        return {**out, 'paper_center_x': DEFAULTS['paper_center_x'], 'paper_top_y': DEFAULTS['paper_top_y']}
+        return {**out, 'paper_center_x': DEFAULTS['paper_center_x'], 'paper_top_y': DEFAULTS['paper_top_y'],
+                'orientation': DEFAULTS['orientation']}
     s2 = {**s, **out}
     pw, ph = paper_size(s2)
     if (pw > m.bed_w or ph > m.bed_h) and ph <= m.bed_w and pw <= m.bed_h:

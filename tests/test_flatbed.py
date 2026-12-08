@@ -47,8 +47,8 @@ def test_profile_centres_a4_sideways_on_a_small_bed():
 
 
 def test_profile_back_to_polargraph_restores_the_placement():
-    out = core_paper.apply_profile('polargraph', {**XY, 'paper_center_x': 150.0})
-    assert out['machine'] == 'polargraph'
+    out = core_paper.apply_profile('polargraph', {**XY, 'paper_center_x': 150.0, 'orientation': 'landscape'})
+    assert out['machine'] == 'polargraph' and out['orientation'] == core.DEFAULTS['orientation']
     assert out['paper_center_x'] == core.DEFAULTS['paper_center_x']
 
 
