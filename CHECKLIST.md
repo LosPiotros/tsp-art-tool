@@ -64,3 +64,8 @@ Run `python tsp_gui.py`. Tick each line, and take a screenshot of anything that 
 - [ ] **Pens** "black, red": two G-code files and a colour preview; the summary says which file is which pen.
 - [ ] **File > Blank page** + Art: spirograph gives a pattern with no picture.
 - [ ] **Second style brush** over the background + Second style Spiral: the painted area is drawn as a spiral.
+
+## New (2026-12-08)
+- [ ] **Choose...** next to Line style opens the style picker; previews fill in, a tile click picks the style.
+- [ ] Paper & board: type a **Signature**; Generate shows it under the drawing, joined into the line.
+- [ ] Style **Silhouette fill** and **Strong outline** work on a photo with a cut-out background.

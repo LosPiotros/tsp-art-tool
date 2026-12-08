@@ -51,10 +51,14 @@ Then follow the steps along the top of the window:
 
 ## Features
 
-- **19 line styles:** Flowing, Classic, Tree trace, Scribble, Circles, Spiral dots, Voronoi cells, Spiral, Hilbert curve, Harmonograph, Squiggle rows, Spiral of circles, Contour drawing, Outline + fill, Flow-field hatching, plus pattern art that needs no photo (Spirograph, Rose, Dragon curve, Koch snowflake). New styles are drop-in files in `styles/`.
+- **21 line styles:** Flowing, Classic, Tree trace, Scribble, Circles, Spiral dots, Voronoi cells, Spiral, Hilbert curve, Harmonograph, Squiggle rows, Spiral of circles, Contour drawing, Outline + fill, Flow-field hatching, Silhouette fill, Strong outline, plus pattern art that needs no photo (Spirograph, Rose, Dragon curve, Koch snowflake). New styles are drop-in files in `styles/`. **Choose...** next to Line style opens a picker with previews and recommended styles for your photo.
 - **Picture tools:** crop, rotate, mirror, background cut-out with brushes, face-aware detail, auto-crop to the paper.
 - **Colour layers:** one G-code file per pen, lined up on the same paper.
 - **Borders:** plain, double, wavy or meander, drawn in the same line.
+- **Signature:** your name or initials in a single-stroke Hershey font (script or plain), joined into the same line (Paper & board tab).
+- **Machine profiles (engine and phone app):** hanging polargraph or flatbed XY plotter (A4 / A3 bed). The desktop window still sets up a polargraph.
+- **SVG export** for other plotter software.
+- **Faster dot placement** for smaller drawings (same result, fewer steps).
 - **Safety:** G-code that would leave the plotter's drawing area is refused (**NOT SAFE TO PLOT**).
 - **Plotter link:** copy the G-code to the CNCjs watch folder, compare grbl settings, follow the pen live. It never starts a plot by itself.
 - Undo/redo, a gallery of every drawing, presets, `.tspart` project files, dark mode, English and Polish.
