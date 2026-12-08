@@ -39,9 +39,17 @@ def test_splice_returns_to_the_same_point():
     P = np.array([[0, 0], [10, 0], [20, 0]], float)
     S = np.array([[9, 5], [12, 5]], float)
     out, added = signature.splice(P, S)
-    assert added.sum() == len(out) - len(P) - 1 or added.sum() == len(out) - len(P)
+    assert np.array_equal(out[~added], P)                # the drawing's own points, once each
     j = np.flatnonzero(added)
-    assert np.array_equal(out[j[0] - 1], out[j[-1] + 1])       # leaves and comes back at one point
+    assert np.array_equal(out[j[0] - 1], out[j[-1]])           # leaves and comes back at one point
+
+
+def test_signature_with_speed_by_area():
+    c = {**comp(), 'tone': np.linspace(0, 1, 400)}         # per-point tone, as compute() gives
+    s = {**core.DEFAULTS, 'paper': 'A4', 'margin': 20.0, 'signature': 'AK',
+         'feed_dark': core.DEFAULTS['feed'] / 2}
+    pl = core_export.place(c, s)
+    assert len(pl['feeds']) == len(pl['P_paper'])
 
 
 def test_bad_signature_settings_are_named():

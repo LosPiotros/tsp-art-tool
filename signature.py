@@ -111,5 +111,7 @@ def splice(P, S):
     k = int(kk) * max(1, len(S) // 200)
     loop = np.r_[S[k:], S[::-1], S[:k + 1]]
     out = np.r_[P[:j + 1], loop, P[j:]]
-    mask = np.r_[np.zeros(j + 1, bool), np.ones(len(loop), bool), np.zeros(len(P) - j, bool)]
+    # the second P[j] (back from the signature) is an added point too, so the drawing's own
+    # points are exactly the unmarked ones, once each and in order
+    mask = np.r_[np.zeros(j + 1, bool), np.ones(len(loop) + 1, bool), np.zeros(len(P) - j - 1, bool)]
     return out, mask
