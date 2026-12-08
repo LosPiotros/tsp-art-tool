@@ -1,0 +1,71 @@
+"""How each engine setting is shown on a screen (the Android app uses this; any front end may).
+
+One list for every front end, so a new setting or a changed range is made once, here.
+Groups: drawing, paper, plotter. Kinds: int and float (sliders), number (typed), bool, choice.
+Choices are [value, label] pairs; labels are English and translated by the front end.
+"""
+import borders
+import core_defaults
+
+
+def _field(key, label, group, kind, lo=None, hi=None, step=None, unit='', help='', choices=None, advanced=False):
+    return {'key': key, 'label': label, 'group': group, 'kind': kind, 'min': lo, 'max': hi, 'step': step,
+            'unit': unit, 'help': help, 'choices': choices, 'advanced': advanced}
+
+
+def fields():
+    """How a screen shows each setting: label, group, kind, range, step, unit, help, choices.
+    Values and defaults stay in core_defaults.DEFAULTS; this is presentation only."""
+    pick = lambda d: [[v, k] for k, v in d.items()]          # engine maps label -> key
+    styles = [[st.key, st.label] for st in core_defaults.style_registry.all_styles()]
+    papers = [[p, p] for p in core_defaults.PAPERS] + [['Custom', 'Custom']]
+    return [
+        # drawing
+        _field('stipples', 'Dots', 'drawing', 'int', 1000, 150000, 1000, help='More dots: finer drawing, longer plot.'),
+        _field('gamma', 'Contrast', 'drawing', 'float', 0.5, 5, 0.1, help='Higher keeps light areas lighter.'),
+        _field('line_style', 'Line style', 'drawing', 'choice', choices=styles),
+        _field('tone_model', 'Tone curve', 'drawing', 'choice', choices=pick(core_defaults.TONE_LABELS), advanced=True),
+        _field('white_cutoff', 'White cutoff', 'drawing', 'float', 0, 0.5, 0.01,
+           help='Areas lighter than this get no dots.', advanced=True),
+        _field('max_dark', 'Darkness limit', 'drawing', 'float', 0.2, 1, 0.05,
+           help='Lower keeps texture in black areas.', advanced=True),
+        _field('detail', 'Detail boost', 'drawing', 'bool', help='Brings out local detail (CLAHE).', advanced=True),
+        _field('pen_mm', 'Pen width', 'drawing', 'float', 0.05, 2, 0.05, 'mm', advanced=True),
+        _field('smooth', 'Round the corners', 'drawing', 'choice', choices=pick(core_defaults.SMOOTH_LABELS), advanced=True),
+        _field('start_at', 'Start the line', 'drawing', 'choice', choices=pick(core_defaults.ENDPOINTS), advanced=True),
+        _field('end_at', 'End the line', 'drawing', 'choice', choices=pick(core_defaults.ENDPOINTS), advanced=True),
+        _field('generations', 'Dot placement rounds', 'drawing', 'int', 5, 200, 5,
+           help='More rounds: evener dots, slower.', advanced=True),
+        # paper
+        _field('paper', 'Paper', 'paper', 'choice', choices=papers),
+        _field('orientation', 'Orientation', 'paper', 'choice', choices=[['portrait', 'Portrait'], ['landscape', 'Landscape']]),
+        _field('custom_w', 'Custom width', 'paper', 'number', 20, 2000, unit='mm', advanced=True),
+        _field('custom_h', 'Custom height', 'paper', 'number', 20, 2000, unit='mm', advanced=True),
+        _field('margin', 'Margin', 'paper', 'float', 0, 50, 1, 'mm', advanced=True),
+        _field('border', 'Frame', 'paper', 'choice', choices=[[k, k.capitalize()] for k in borders.DEPTH],
+           advanced=True),
+        _field('border_gap', 'Frame gap', 'paper', 'float', 0, 50, 1, 'mm', advanced=True),
+        # my plotter (G-code: X = 0 midway between the motors, Y = 0 at home, Y grows downwards)
+        _field('m28', 'Motor spacing ($28)', 'plotter', 'number', 100, 5000, unit='mm',
+           help='Distance between the two motor pulleys.'),
+        _field('m29', 'Home below the motors ($29)', 'plotter', 'number', 10, 3000, unit='mm',
+           help='From the pulley line down to the pen at home.'),
+        _field('area_x_margin', 'Keep away from each side', 'plotter', 'number', 0, 1000, unit='mm',
+           help='Machine X allowed from this to motor spacing minus this.'),
+        _field('area_y_min', 'Highest point (machine Y)', 'plotter', 'number', 0, 3000, unit='mm'),
+        _field('area_y_max', 'Lowest point (machine Y)', 'plotter', 'number', 10, 5000, unit='mm'),
+        _field('tension_y', 'Steep belts above (machine Y)', 'plotter', 'number', 0, 3000, unit='mm',
+           help='Warns when the drawing goes above this.'),
+        _field('paper_center_x', 'Paper centre X', 'plotter', 'number', -3000, 3000, unit='mm',
+           help='G-code X of the paper centre (0 = midway between the motors).'),
+        _field('paper_top_y', 'Paper top edge Y', 'plotter', 'number', -3000, 3000, unit='mm',
+           help='G-code Y of the top edge (0 = home, negative is above home).'),
+        _field('feed', 'Drawing speed', 'plotter', 'number', 50, 20000, unit='mm/min'),
+        _field('feed_dark', 'Speed in dark areas', 'plotter', 'number', 50, 20000, unit='mm/min',
+           help='Same as the drawing speed = one speed everywhere.'),
+        _field('accel', 'Acceleration', 'plotter', 'number', 1, 5000, unit='mm/s²', help='For the plot time estimate.'),
+        _field('jdev', 'Junction deviation', 'plotter', 'number', 0.001, 1, unit='mm', help='For the plot time estimate.'),
+        _field('pause_before', 'Pause before drawing (M0)', 'plotter', 'bool',
+           help='Moves to the start, then waits so you can lower the pen.'),
+        _field('home_at_end', 'Go home at the end', 'plotter', 'bool'),
+    ]
