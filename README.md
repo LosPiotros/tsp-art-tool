@@ -73,7 +73,7 @@ Then follow the steps along the top of the window:
 - [README.txt](README.txt): the full user guide
 - [ARCHITECTURE.md](ARCHITECTURE.md): how the code is organised, and the machine limits
 - Tests: `pip install pytest`, then `python -m pytest -q tests`
-- Build the exe: `.\build_exe.bat` makes `dist\TSPArt.exe`
+- Build the exe: `.\build_exe.bat` makes `dist\TSPArt.exe`. Pushing a tag like `v2026.12.31` builds it on GitHub and attaches it to a release.
 
 ## Licence
 
