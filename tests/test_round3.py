@@ -73,7 +73,7 @@ def test_mask_box_and_subject_crop():
 
 
 def test_drawing_aspect_follows_paper_and_margin():
-    assert abs(core.drawing_aspect({'paper': 'A4'}) - 210 / 297) < 1e-9
+    assert abs(core.drawing_aspect({'paper': 'A4', 'margin': 0}) - 210 / 297) < 1e-9
     assert abs(core.drawing_aspect({'paper': 'A4', 'orientation': 'landscape', 'margin': 10})
                - 277 / 190) < 1e-9
 
@@ -178,7 +178,7 @@ def test_spiral_dots_darker_dots_get_bigger_spirals():
 
 
 def test_blank_page_has_the_drawing_shape():
-    im = core.blank_page({'paper': 'A4', 'orientation': 'landscape'})
+    im = core.blank_page({'paper': 'A4', 'orientation': 'landscape', 'margin': 0})
     assert abs(im.width / im.height - 297 / 210) < 0.01
     assert im.getextrema() == ((255, 255), (255, 255), (255, 255))
 

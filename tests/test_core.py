@@ -35,7 +35,7 @@ def test_paper_size_custom_follows_orientation():
 
 
 def test_fit_params_centres_like_vpype_layout():
-    s = dict(core.DEFAULTS)
+    s = {**core.DEFAULTS, 'margin': 0}
     sc, ox, oy = core.fit_params(1000, 1000, s)          # square image on A4
     assert sc == pytest.approx(0.21)
     assert ox == pytest.approx(0)
@@ -144,7 +144,7 @@ def test_gcode_feed_rounding():
 
 # ----------------------------------------------------------------- suggestion
 def test_suggest_stipples_reference():
-    s = dict(core.DEFAULTS)
+    s = {**core.DEFAULTS, 'margin': 0}
     assert core.suggest_stipples(s, 210 / 211) == 30000
     a3 = core.suggest_stipples({**s, 'paper': 'A3'}, 1.0)
     assert 58000 <= a3 <= 61000

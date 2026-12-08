@@ -68,7 +68,7 @@ DEFAULTS: dict[str, Any] = {
     'orientation': 'portrait',
     'custom_w': 210.0,
     'custom_h': 297.0,
-    'margin': 0.0,
+    'margin': 10.0,
     'border': 'off',          # frame round the drawing: off / plain / double / wavy / meander
     'border_gap': 5.0,        # mm between the frame and the drawing
     # placement (G-code coordinates, home = 0,0)

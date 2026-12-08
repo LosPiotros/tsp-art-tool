@@ -135,6 +135,7 @@ def test_full_flow(app, tmp_path):
     app.v['paper'].set('A3')
     app.v['orientation'].set('landscape')
     app.v['paper_center_x'].set('150')
+    app.v['margin'].set('0')
     app._reexport()
     assert app.result['info']['area_errors'], 'expected an area error'
     assert any(b[0] == 'showwarning' for b in app.boxes)

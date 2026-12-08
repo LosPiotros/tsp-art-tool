@@ -33,7 +33,7 @@ CASES = {
 
 
 def run_case(extra):
-    s = {**core.DEFAULTS, **extra}
+    s = {**core.DEFAULTS, 'margin': 0, **extra}
     comp = core.compute(make_face(400), s)
     pl = core.place(comp, s)
     gcode = '\n'.join(core.gcode_lines(pl['P_work'], s)) + '\n'
