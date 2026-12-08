@@ -77,6 +77,38 @@ def density_view(gray, s, size=700, detail_map=None):
     return Image.fromarray((255 - d * 255).astype(np.uint8), 'L')
 
 # =========================================================================== stippling
+BLOCK = 3                  # corner spacing of the exact block labelling below
+BLOCK_MIN_CELL = 40        # pixels per dot needed before blocks pay off
+
+
+class _Blocks:
+    """Nearest dot for every pixel, faster but exact. Voronoi cells are convex, so when the four
+    corner pixels of a BLOCK x BLOCK patch have the same nearest dot, every pixel in the patch
+    has it too; only corners and mixed patches are looked up in the k-d tree."""
+
+    def __init__(self, xs, ys, W, H, k=BLOCK):
+        cx = np.arange(0, W, k)
+        cx = cx if cx[-1] == W - 1 else np.r_[cx, W - 1]
+        cy = np.arange(0, H, k)
+        cy = cy if cy[-1] == H - 1 else np.r_[cy, H - 1]
+        gx, gy = np.meshgrid(cx + 0.5, cy + 0.5)
+        self.corners = np.c_[gx.ravel(), gy.ravel()]
+        self.shape = (len(cy), len(cx))
+        bi = np.minimum(ys // k, len(cy) - 2)
+        bj = np.minimum(xs // k, len(cx) - 2)
+        self.block = (bi * (len(cx) - 1) + bj).astype(np.intp)
+
+    def labels(self, tree, pix):
+        L = tree.query(self.corners, workers=-1)[1].reshape(self.shape)
+        tl = L[:-1, :-1]
+        same = (tl == L[:-1, 1:]) & (tl == L[1:, :-1]) & (tl == L[1:, 1:])
+        lab = tl.ravel()[self.block]
+        mixed = np.flatnonzero(~same.ravel()[self.block])
+        if len(mixed):
+            lab[mixed] = tree.query(pix[mixed], workers=-1)[1]
+        return lab
+
+
 def _lloyd(dens, pts, iters, progress, cancel, cost_done, cost_total, gen0, gens, on_dots=None):
     """Lloyd iterations of weighted Voronoi stippling on one density grid. on_dots(pts), if
     given, sees the dots after every round (in this grid's pixels)."""
@@ -85,20 +117,27 @@ def _lloyd(dens, pts, iters, progress, cancel, cost_done, cost_total, gen0, gens
     w = dens[ys, xs].astype(np.float64)
     pix = np.c_[xs + 0.5, ys + 0.5]
     wx, wy = w * pix[:, 0], w * pix[:, 1]
+    H, W = dens.shape
+    blocks = (_Blocks(xs, ys, W, H) if len(pix) >= BLOCK_MIN_CELL * n and min(H, W) > 2 * BLOCK
+              else None)
     for it in range(iters):
         if cancel is not None and cancel.is_set():
             raise Cancelled()
-        _, lab = cKDTree(pts).query(pix, workers=-1)
+        tree = cKDTree(pts)
+        lab = blocks.labels(tree, pix) if blocks is not None else tree.query(pix, workers=-1)[1]
         sw = np.bincount(lab, w, n)
         ok = sw > 0
         new = pts.copy()
         new[ok, 0] = np.bincount(lab, wx, n)[ok] / sw[ok]
         new[ok, 1] = np.bincount(lab, wy, n)[ok] / sw[ok]
+        settled = np.array_equal(new, pts)      # no dot moved: every later round is the same
         pts = new
         if on_dots is not None:
             on_dots(pts)
         progress((cost_done + (it + 1) * len(pix)) / cost_total,
                  f'generation {gen0 + it + 1} of {gens}')
+        if settled:
+            break
     return pts
 
 
