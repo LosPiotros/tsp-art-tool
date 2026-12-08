@@ -77,8 +77,9 @@ def density_view(gray, s, size=700, detail_map=None):
     return Image.fromarray((255 - d * 255).astype(np.uint8), 'L')
 
 # =========================================================================== stippling
-def _lloyd(dens, pts, iters, progress, cancel, cost_done, cost_total, gen0, gens):
-    """Lloyd iterations of weighted Voronoi stippling on one density grid."""
+def _lloyd(dens, pts, iters, progress, cancel, cost_done, cost_total, gen0, gens, on_dots=None):
+    """Lloyd iterations of weighted Voronoi stippling on one density grid. on_dots(pts), if
+    given, sees the dots after every round (in this grid's pixels)."""
     n = len(pts)
     ys, xs = np.nonzero(dens > 0)
     w = dens[ys, xs].astype(np.float64)
@@ -94,6 +95,8 @@ def _lloyd(dens, pts, iters, progress, cancel, cost_done, cost_total, gen0, gens
         new[ok, 0] = np.bincount(lab, wx, n)[ok] / sw[ok]
         new[ok, 1] = np.bincount(lab, wy, n)[ok] / sw[ok]
         pts = new
+        if on_dots is not None:
+            on_dots(pts)
         progress((cost_done + (it + 1) * len(pix)) / cost_total,
                  f'generation {gen0 + it + 1} of {gens}')
     return pts
@@ -121,11 +124,13 @@ def _stages(H, W, iters, coarse_share):
     return out
 
 
-def stipple(dens, n, iters, progress=_noop, cancel=None, seed=1, coarse_share=None):
+def stipple(dens, n, iters, progress=_noop, cancel=None, seed=1, coarse_share=None, on_dots=None):
     """Weighted Voronoi stippling (Secord 2002) by Lloyd relaxation on the pixel grid.
     Coarse-to-fine (STIPPLE_STAGES): most iterations run on shrunk copies of the density, where
     a round is far cheaper; the last ones refine at full size. coarse_share (a number) uses the
-    older plan instead: that share at half size, the rest at full size (0 = all at full size)."""
+    older plan instead: that share at half size, the rest at full size (0 = all at full size).
+    on_dots(pts), if given, is called after every round with the dots in full-size pixels, so a
+    screen can show them settling (it should be quick, or throttle itself)."""
     H, W = dens.shape
     rng = np.random.default_rng(seed)
     p = dens.ravel() / dens.sum()
@@ -140,7 +145,8 @@ def stipple(dens, n, iters, progress=_noop, cancel=None, seed=1, coarse_share=No
     done, gen = 0, 0
     for d, it in grids:
         scale = np.array([d.shape[1] / W, d.shape[0] / H])
-        pts = _lloyd(d, pts * scale, it, progress, cancel, done, total, gen, iters) / scale
+        cb = None if on_dots is None else (lambda q, scale=scale: on_dots(q / scale))
+        pts = _lloyd(d, pts * scale, it, progress, cancel, done, total, gen, iters, cb) / scale
         done += it * int((d > 0).sum())
         gen += it
     return pts

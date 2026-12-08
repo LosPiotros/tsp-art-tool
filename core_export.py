@@ -28,15 +28,17 @@ from core_route import jump_mask, plot_minutes, smooth_line, tsp_path
 
 
 # =========================================================================== compute / export
-def style_inputs(gray, dens, n, gens, s, stage, cancel):
-    """The StyleInputs a line style plugin gets (see style_registry.py)."""
+def style_inputs(gray, dens, n, gens, s, stage, cancel, on_dots=None):
+    """The StyleInputs a line style plugin gets (see style_registry.py). on_dots(pts, W, H)
+    sees the dots while they are placed (working pixels of a W x H grid)."""
     H, W = dens.shape
 
     def stipple_fn(dots):
         if (dens > 0).sum() < dots * 4:
             raise ValueError('The image has too little dark area for that many dots. '
                              'Lower the stipples or the white cutoff.')
-        return stipple(dens, dots, gens, stage(0.03, 0.88, 'Step 2 of 3 - placing dots'), cancel)
+        cb = None if on_dots is None else (lambda pts: on_dots(pts, W, H))
+        return stipple(dens, dots, gens, stage(0.03, 0.88, 'Step 2 of 3 - placing dots'), cancel, on_dots=cb)
 
     def tsp_fn(pts, style='flowing', fixed_ends=True):
         st = _endpoint(pts, s['start_at'], W, H, s) if fixed_ends else None
@@ -58,11 +60,11 @@ def style_inputs(gray, dens, n, gens, s, stage, cancel):
 
 
 def compute(gray, s, progress=_noop, cancel=None, quick=False, log=_noop, detail_map=None,
-            region_map=None):
+            region_map=None, on_dots=None):
     """The line for a prepared PIL 'L' image: stipple + TSP (flowing, classic, circles) or a
     line pattern (spiral, squiggle). Returns {'path_px': the line in pixels, 'tone': darkness
     at each point, 'W', 'H': working size, 'stipples': dots (detail) used,
-    'compute_settings': the settings that shaped the line}."""
+    'compute_settings': the settings that shaped the line}. on_dots(pts, W, H): see style_inputs."""
     s = {**DEFAULTS, **s}
     n = int(s['stipples'])
     if quick == 'draft':     # while a slider moves: about a tenth of a second
@@ -95,7 +97,7 @@ def compute(gray, s, progress=_noop, cancel=None, quick=False, log=_noop, detail
         si = {**s, 'skip_white': True} if len(parts) > 1 else s   # stay in its own region
         sub = stage if len(parts) == 1 else (
             lambda a, b, label, i=i: stage(a + (b - a) * i / 2, a + (b - a) * (i + 1) / 2, label))
-        inputs = style_inputs(gray, d, k, gens, si, sub, cancel)
+        inputs = style_inputs(gray, d, k, gens, si, sub, cancel, on_dots)
         if st.kind == 'pattern':
             progress(0.5 * (1 + i / len(parts)), 'Step 2 of 3 - drawing the line')
         lines.append(style_registry.finish(*st.make(inputs)))

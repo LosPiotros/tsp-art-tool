@@ -69,3 +69,39 @@ def fields():
            help='Moves to the start, then waits so you can lower the pen.'),
         _field('home_at_end', 'Go home at the end', 'plotter', 'bool'),
     ]
+
+
+# ------------------------------------------------------------------ line styles, grouped
+STYLE_GROUPS = [            # (group key, title, styles in order); every style is in one group
+    ('dots', 'Dots and lines', ['flowing', 'classic', 'tree', 'scribble']),
+    ('halftone', 'Halftone', ['circles', 'spiral_dots', 'cells']),
+    ('curve', 'One curve', ['spiral', 'hilbert', 'harmonograph', 'squiggle', 'circle_spiral']),
+    ('sketch', 'Sketch', ['contour', 'outline_fill', 'flowfield']),
+    ('art', 'Art (no photo needed)', ['art_spirograph', 'art_rose', 'art_dragon', 'art_koch']),
+]
+
+
+def short_name(label):
+    """'Circles (loops, halftone look)' -> 'Circles'; 'Art: rose curve (no picture)' -> 'Rose curve'."""
+    name = label.split(' (')[0]
+    if name.startswith('Art: '):
+        name = name[5:]
+    return name[:1].upper() + name[1:]
+
+
+def styles():
+    """Every line style for a style picker, grouped: [{'key', 'name', 'description', 'group',
+    'group_title', 'uses_photo'}], in STYLE_GROUPS order; styles not listed there come last
+    in an 'other' group (a new plugin shows up without changes here)."""
+    known = {st.key: st for st in core_defaults.style_registry.all_styles()}
+    out, seen = [], set()
+    groups = STYLE_GROUPS + [('other', 'Other', [k for k in known if not any(k in g[2] for g in STYLE_GROUPS)])]
+    for group, title, keys in groups:
+        for k in keys:
+            st = known.get(k)
+            if st is None or k in seen:
+                continue
+            seen.add(k)
+            out.append({'key': k, 'name': short_name(st.label), 'description': st.description,
+                        'group': group, 'group_title': title, 'uses_photo': group != 'art'})
+    return out
