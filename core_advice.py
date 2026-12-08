@@ -2,6 +2,7 @@
 
 recommend(gray, faces) -> [{'key': style key, 'reason': why}, ...], best first, three styles.
 The rules use a small copy of the prepared picture (as the drawing will see it):
+  subject on white paper (e.g. a cut-out)  -> Silhouette + fill, Strong outline + fill, Flowing
   face (a portrait)                        -> Flowing, Outline + fill, Spiral
   few grey tones and hard edges (graphics) -> Contour, Outline + fill, Flowing
   little contrast (a soft photo)           -> Spiral, Circles, Flowing
@@ -14,10 +15,15 @@ SIDE = 256                  # analysed size (long side, px)
 SOFT_STD = 38               # grey spread below this = little contrast (0..255 scale)
 GRAPHIC_MID = 0.25          # share of mid-greys below this ...
 GRAPHIC_EDGES = 0.06        # ... with this share of hard edges = a graphic or drawing
+WHITE = 245                 # a grey level at least this is white paper
+WHITE_FRAME = 0.9           # share of white round the picture's edge for a subject on white
 TEXTURE_EDGES = 0.18        # share of edge pixels above this = much fine texture
 EDGE_STEP = 40              # a step of this many grey levels to the next pixel is an edge
 
 RULES = {
+    'subject': [('silhouette_fill', 'The subject is on white: a clean outline round it, dots inside.'),
+                ('strong_outline', 'Bold lines for its outline and features.'),
+                ('flowing', 'Dots work for any picture.')],
     'portrait': [('flowing', 'A face: fine dots keep it soft and easy to recognise.'),
                  ('outline_fill', 'Clean lines round the face, dots for its shading.'),
                  ('spiral', 'One calm spiral suits a face.')],
@@ -45,8 +51,21 @@ def measure(gray):
     return {'std': float(a.std()), 'mid': float(((a > 60) & (a < 195)).mean()), 'edges': float(edges.mean())}
 
 
+def on_white(gray):
+    """True when the picture's edge is white paper all round but the picture is not empty:
+    a subject on its own, e.g. after a cut-out."""
+    im = gray.copy()
+    im.thumbnail((SIDE, SIDE))
+    a = np.asarray(im)
+    b = max(2, round(0.04 * min(a.shape)))
+    frame = np.r_[a[:b].ravel(), a[-b:].ravel(), a[:, :b].ravel(), a[:, -b:].ravel()]
+    return (frame >= WHITE).mean() >= WHITE_FRAME and (a >= WHITE).mean() < 0.85
+
+
 def kind(gray, faces=()):
-    """'portrait', 'graphic', 'soft', 'texture' or 'general'."""
+    """'subject', 'portrait', 'graphic', 'soft', 'texture' or 'general'."""
+    if on_white(gray):
+        return 'subject'
     if faces:
         return 'portrait'
     m = measure(gray)

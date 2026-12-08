@@ -36,6 +36,9 @@ def test_advice_picks_a_style_for_each_kind_of_picture():
     noise = Image.fromarray(np.random.default_rng(1).integers(0, 255, (300, 300)).astype(np.uint8))
     assert core_advice.kind(soft) == 'soft' and core_advice.kind(graphic) == 'graphic'
     assert core_advice.kind(noise) == 'texture' and core_advice.kind(noise, [(0, 0, 1, 1)]) == 'portrait'
+    blob = Image.fromarray(np.where((xx - 150) ** 2 + (yy - 150) ** 2 < 90 ** 2, 60, 255).astype(np.uint8))
+    assert core_advice.kind(blob, [(0, 0, 1, 1)]) == 'subject'          # a cut-out, face or not
+    assert core_advice.kind(Image.new('L', (300, 300), 255)) != 'subject'
     known = {s.key for s in core_defaults.style_registry.all_styles()}
     for k in core_advice.RULES:
         assert all(r['key'] in known for r in core_advice.recommend(soft) + [{'key': x} for x, _ in core_advice.RULES[k]])

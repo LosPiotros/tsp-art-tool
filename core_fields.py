@@ -101,7 +101,7 @@ STYLE_GROUPS = [            # (group key, title, styles in order); every style i
     ('dots', 'Dots and lines', ['flowing', 'classic', 'tree', 'scribble']),
     ('halftone', 'Halftone', ['circles', 'spiral_dots', 'cells']),
     ('curve', 'One curve', ['spiral', 'hilbert', 'harmonograph', 'squiggle', 'circle_spiral']),
-    ('sketch', 'Sketch', ['contour', 'outline_fill', 'flowfield']),
+    ('sketch', 'Sketch', ['contour', 'outline_fill', 'strong_outline', 'silhouette_fill', 'flowfield']),
     ('art', 'Art (no photo needed)', ['art_spirograph', 'art_rose', 'art_dragon', 'art_koch']),
 ]
 

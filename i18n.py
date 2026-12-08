@@ -514,3 +514,26 @@ PL.update({
     'Paint areas that must stay white.': 'Zamaluj miejsca, które mają zostać białe.',
     'Paint where the second line style (Drawing tab) is drawn.': 'Zamaluj, gdzie ma być drugi styl linii (karta Rysunek).',
 })
+
+# 2026-12-08: signature, flatbed plotters, subject styles
+PL.update({
+    'Your name or initials, written under the drawing in the same line. Empty = none.':
+        'Twoje imię lub inicjały, napisane pod rysunkiem tą samą linią. Puste = brak.',
+    'Height of a capital letter of the signature, in mm.': 'Wysokość wielkiej litery podpisu, w mm.',
+    'Handwriting (script) or plain single-stroke letters.': 'Pismo odręczne albo proste litery z jednej kreski.',
+    'Signature under the drawing, at the right or the left.': 'Podpis pod rysunkiem, po prawej albo po lewej.',
+    'Hanging plotter (polargraph) or flatbed XY plotter.': 'Ploter wiszący (polargraf) albo płaski ploter XY.',
+    'Flatbed: how far the pen can move left to right, in mm.': 'Ploter płaski: jak daleko pisak jedzie od lewej do prawej, w mm.',
+    'Flatbed: how far the pen can move front to back, in mm.': 'Ploter płaski: jak daleko pisak jedzie od przodu do tyłu, w mm.',
+    'Flatbed: on most plotters Y = 0 is at the bottom and grows away from you.':
+        'Ploter płaski: w większości ploterów Y = 0 jest na dole i rośnie od ciebie.',
+    'Silhouette + fill (subject outlined)': 'Sylwetka + wypełnienie (obrys postaci)',
+    'Strong outline + fill (bold edges)': 'Mocny kontur + wypełnienie (wyraźne krawędzie)',
+    'A clean outline round the subject, dots only inside it. Best after a cut-out.':
+        'Czysty obrys wokół postaci, kropki tylko w środku. Najlepiej po wycięciu tła.',
+    'Bolder lines along the outline and the features, fewer dots for the shading.':
+        'Wyraźniejsze linie wzdłuż konturu i rysów twarzy, mniej kropek na cienie.',
+    'The subject is on white: a clean outline round it, dots inside.':
+        'Postać jest na białym tle: czysty obrys wokół niej, kropki w środku.',
+    'Bold lines for its outline and features.': 'Wyraźne linie konturu i rysów.',
+})
