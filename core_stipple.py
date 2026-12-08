@@ -8,7 +8,7 @@ try:
 except ImportError:
     cv2 = None
 
-from core_defaults import COARSE_MIN_SIDE, COARSE_SHARE, Cancelled, _noop
+from core_defaults import COARSE_MIN_SIDE, STIPPLE_STAGES, Cancelled, _noop
 from core_paper import fit_params
 from core_image import apply_detail
 
@@ -99,27 +99,48 @@ def _lloyd(dens, pts, iters, progress, cancel, cost_done, cost_total, gen0, gens
     return pts
 
 
-def stipple(dens, n, iters, progress=_noop, cancel=None, seed=1, coarse_share=COARSE_SHARE):
+def _stages(H, W, iters, coarse_share):
+    """[(size divisor, iterations), ...] coarse to fine, adding up to iters. A stage whose
+    picture would be smaller than COARSE_MIN_SIDE gives its iterations to the next one."""
+    if coarse_share is None:
+        plan = list(STIPPLE_STAGES)
+    else:                       # the older two-stage plan: half size, then full size
+        plan = [(2, coarse_share), (1, 1 - coarse_share)]
+    out, carry, used = [], 0.0, 0
+    for k, (f, share) in enumerate(plan):
+        last = k == len(plan) - 1
+        if not last and min(H, W) / f < COARSE_MIN_SIDE:
+            carry += share
+            continue
+        n = iters - used if last else int(round(iters * (share + carry) + used)) - used
+        n = max(0, min(n, iters - used))
+        carry = 0.0
+        if n:
+            out.append((f, n))
+            used += n
+    return out
+
+
+def stipple(dens, n, iters, progress=_noop, cancel=None, seed=1, coarse_share=None):
     """Weighted Voronoi stippling (Secord 2002) by Lloyd relaxation on the pixel grid.
-    Coarse-to-fine: the first coarse_share of the iterations run on a half-size density
-    (4x fewer pixels, about 2.5x faster overall); the rest refine at full size. Tested on the
-    cat at 50,000 dots: same density fidelity and evenness as all iterations at full size."""
+    Coarse-to-fine (STIPPLE_STAGES): most iterations run on shrunk copies of the density, where
+    a round is far cheaper; the last ones refine at full size. coarse_share (a number) uses the
+    older plan instead: that share at half size, the rest at full size (0 = all at full size)."""
     H, W = dens.shape
     rng = np.random.default_rng(seed)
     p = dens.ravel() / dens.sum()
     idx = rng.choice(dens.size, n, replace=False, p=p)
     pts = np.c_[idx % W, idx // W].astype(np.float64) + rng.random((n, 2))
-    n_coarse = int(round(iters * coarse_share)) if min(H, W) >= 2 * COARSE_MIN_SIDE else 0
-    full_px = int((dens > 0).sum())
-    if n_coarse:
-        h2, w2 = H // 2, W // 2
-        small = np.asarray(Image.fromarray(dens.astype(np.float32)).resize(
-            (w2, h2), Image.Resampling.BOX), np.float64)
-        scale = np.array([w2 / W, h2 / H])
-        small_px = int((small > 0).sum())
-        total = n_coarse * small_px + (iters - n_coarse) * full_px
-        pts = _lloyd(small, pts * scale, n_coarse, progress, cancel, 0, total, 0, iters) / scale
-        done = n_coarse * small_px
-    else:
-        total, done = iters * full_px, 0
-    return _lloyd(dens, pts, iters - n_coarse, progress, cancel, done, total, n_coarse, iters)
+    grids = []
+    for f, it in _stages(H, W, iters, coarse_share):
+        d = dens if f == 1 else np.asarray(Image.fromarray(dens.astype(np.float32)).resize(
+            (max(1, int(round(W / f))), max(1, int(round(H / f)))), Image.Resampling.BOX), np.float64)
+        grids.append((d, it))
+    total = sum(it * int((d > 0).sum()) for d, it in grids)
+    done, gen = 0, 0
+    for d, it in grids:
+        scale = np.array([d.shape[1] / W, d.shape[0] / H])
+        pts = _lloyd(d, pts * scale, it, progress, cancel, done, total, gen, iters) / scale
+        done += it * int((d > 0).sum())
+        gen += it
+    return pts

@@ -31,6 +31,10 @@ FEED_STEP = 50.0       # speed by area: F values are rounded to this many mm/min
 JUMP_FACTOR = 5.0      # a move longer than this many local dot spacings is a "jump"
 COARSE_SHARE = 0.7          # share of stippling iterations done at half size
 COARSE_MIN_SIDE = 200       # no coarse phase below this half-size side (quick preview etc.)
+# Stippling stages (size divisor, share of the iterations), coarse to fine. Measured on the cat
+# (10k / 30k / 60k dots, 4 threads): 1.3x / 1.9x / 1.9x faster than half-then-full (COARSE_SHARE)
+# with the same density fidelity and dot evenness (Android repo bench/lloyd_quality.py).
+STIPPLE_STAGES = ((4, 0.50), (2, 0.24), (1.5, 0.16), (1, 0.10))
 
 ENDPOINTS = {  # label -> key
     'Anywhere (shortest line)': 'auto',
