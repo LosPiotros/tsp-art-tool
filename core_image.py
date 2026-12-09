@@ -2,32 +2,34 @@
 auto-crop, second-style region.
 Part of the TSP engine; tsp_core re-exports everything here, so use core.<name> from outside."""
 import os
+from typing import Optional
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageOps
 from scipy.ndimage import gaussian_filter
-try:
-    import cv2
-except ImportError:
-    cv2 = None
 
 from core_defaults import DEFAULTS, DETAIL_FACTORS, FACE_BOOST, PREP_DEFAULTS
-from core_paper import content_margin, paper_size
+from core_paper import drawing_margin, paper_size
+from core_types import Box, JumpMask, Points, PrepSettings, Settings, Stroke
+from opencv_support import cv2, require_cv2
+
+SPECK_SHARE = 0.003        # cut-out tidy: drop kept bits under this share of the picture
+HOLE_SHARE = 0.002         # ... and fill holes under this share that do not touch the edge
 
 
 # =========================================================================== image prep
-def shrink(im, max_side):
+def shrink(im: Image.Image, max_side: float) -> Image.Image:
     """im scaled down (never up) so its longer side is at most max_side px (LANCZOS)."""
     k = min(1.0, max_side / max(im.size))
     return im.resize((max(1, round(im.width * k)), max(1, round(im.height * k))), Image.Resampling.LANCZOS)
 
 
-def mask_image(mask, size):
+def mask_image(mask: np.ndarray, size: tuple[int, int]) -> Image.Image:
     """0..1 float mask -> greyscale PIL image of the given size (bilinear)."""
     return Image.fromarray((mask * 255).astype(np.uint8)).resize(size, Image.Resampling.BILINEAR)
 
 
-def load_photo(path, max_side=3000):
+def load_photo(path: str, max_side: int = 3000) -> Image.Image:
     """Open a photo the right way up (phone EXIF rotation) as RGB, at most max_side px.
     Transparent areas (e.g. a PNG cut-out) become white."""
     im = ImageOps.exif_transpose(Image.open(path))
@@ -41,7 +43,8 @@ def load_photo(path, max_side=3000):
     return im
 
 
-def orient(im, rotate=0, flip=False):
+def orient(im: Image.Image, rotate: int = 0, flip: bool = False) -> Image.Image:
+    """The photo turned rotate degrees counter-clockwise, then mirrored if flip."""
     if rotate % 360:
         im = im.rotate(rotate % 360, expand=True)
     if flip:
@@ -49,17 +52,17 @@ def orient(im, rotate=0, flip=False):
     return im
 
 
-def next_rotation(rotate, flip, angle):
+def next_rotation(rotate: int, flip: bool, angle: int) -> int:
     """New rotation after turning the *visible* picture by angle (CCW). orient() rotates
     before it mirrors, so with the mirror on the turn direction is reversed."""
     return (rotate + (-angle if flip else angle)) % 360
 
 
-def _clamp01(v):
+def _clamp01(v: float) -> float:
     return min(max(v, 0), 1)
 
 
-def _box_px(box, w, h):
+def _box_px(box: Box, w: int, h: int) -> tuple[int, int, int, int]:
     """Box in fractions (any corner order, may reach outside 0..1) -> pixel box, at least 1 px."""
     x0, y0, x1, y1 = box
     x0, x1 = sorted((_clamp01(x0), _clamp01(x1)))
@@ -68,27 +71,29 @@ def _box_px(box, w, h):
     return left, top, max(int(x1 * w), left + 1), max(int(y1 * h), top + 1)
 
 
-def _tidy_mask(fg):
-    """uint8 0/255 mask: drop specks under 0.3 % of the picture and fill holes under
-    0.2 % that do not touch the border."""
+def _tidy_mask(fg: np.ndarray) -> np.ndarray:
+    """uint8 0/255 mask: drop specks under SPECK_SHARE of the picture and fill holes under
+    HOLE_SHARE that do not touch the border."""
+    cv2 = require_cv2('Background removal')
     h, w = fg.shape
     n, labels, stats, _ = cv2.connectedComponentsWithStats(fg)
     keep = np.zeros(n, bool)
-    keep[1:] = stats[1:, cv2.CC_STAT_AREA] >= 0.003 * w * h
+    keep[1:] = stats[1:, cv2.CC_STAT_AREA] >= SPECK_SHARE * w * h
     fg = np.where(keep[labels], 255, 0).astype(np.uint8)
     n, labels, stats, _ = cv2.connectedComponentsWithStats(255 - fg)
     x, y, bw, bh, area = stats.T
     touches_border = (x == 0) | (y == 0) | (x + bw >= w) | (y + bh >= h)
-    fill = ~touches_border & (area < 0.002 * w * h)
+    fill = ~touches_border & (area < HOLE_SHARE * w * h)
     fill[0] = False                                  # label 0 is the subject itself
     fg[fill[labels]] = 255                           # one lookup instead of a pass per hole
     return fg
 
 
-def compute_mask(im, box, strokes, max_side=600, iters=5):
-    """GrabCut cut-out. im: oriented RGB image. Returns a 0..1 float mask (small size)."""
-    if cv2 is None:
-        raise RuntimeError('Background removal needs opencv-python (pip install opencv-python).')
+def compute_mask(im: Image.Image, box: Optional[Box], strokes: list[Stroke], max_side: int = 600,
+                 iters: int = 5) -> np.ndarray:
+    """GrabCut cut-out. im: oriented RGB image. Returns a 0..1 float mask (small size).
+    Raises OpenCVMissing without OpenCV, ValueError when the subject box is empty."""
+    cv2 = require_cv2('Background removal')
     a = cv2.cvtColor(np.asarray(shrink(im, max_side)), cv2.COLOR_RGB2BGR)
     h, w = a.shape[:2]
     m = np.full((h, w), cv2.GC_BGD, np.uint8)
@@ -114,7 +119,7 @@ def compute_mask(im, box, strokes, max_side=600, iters=5):
     return _tidy_mask(fg).astype(np.float32) / 255
 
 
-def compute_mask_ai(im):
+def compute_mask_ai(im: Image.Image) -> np.ndarray:
     """Automatic cut-out with rembg (optional install). Returns a 0..1 float mask."""
     from rembg import remove
     k = min(1.0, 1500 / max(im.size))
@@ -127,7 +132,7 @@ SHARPEN_SIGMA = 0.004      # unsharp mask radius, as a fraction of the picture's
 SHARPEN_MAX = 1.5          # sharpen 100 adds this much of the detail layer
 
 
-def levels_sharpen(g, black=0, white=100, sharpen=0):
+def levels_sharpen(g: np.ndarray, black: float = 0, white: float = 100, sharpen: float = 0) -> np.ndarray:
     """Levels and unsharp mask on a grey 0..1 array (light = 1). Black and white are the
     percentages of grey that become pure black / white; sharpen 0..100. The same picture at
     a different size gets the same look (the radius follows the picture size)."""
@@ -140,7 +145,14 @@ def levels_sharpen(g, black=0, white=100, sharpen=0):
     return g.astype(np.float32)
 
 
-def prepare(im, prep, mask=None):
+def _blur_mask(m: np.ndarray, sigma: float) -> np.ndarray:
+    """The cut-out mask's blur: OpenCV's (what the cut-out was tuned with), scipy's without it."""
+    if cv2 is not None:
+        return cv2.GaussianBlur(m, (0, 0), sigma)
+    return gaussian_filter(m, sigma)
+
+
+def prepare(im: Image.Image, prep: Optional[PrepSettings], mask: Optional[np.ndarray] = None) -> Image.Image:
     """Oriented RGB image -> cropped grey image on white, ready for stippling."""
     p = {**PREP_DEFAULTS, **(prep or {})}
     W, H = im.size
@@ -155,20 +167,15 @@ def prepare(im, prep, mask=None):
         if p['soft'] > 0:
             # soft 100 = blur sigma of 2.5 % of the longer side of the crop
             side = max(crop[2] - crop[0], crop[3] - crop[1])
-            sigma = p['soft'] / 100 * 0.025 * side
-            if cv2 is not None:
-                m = cv2.GaussianBlur(m, (0, 0), sigma)
-            else:
-                from scipy.ndimage import gaussian_filter
-                m = gaussian_filter(m, sigma)
-        elif cv2 is not None:   # no soft edge: just smooth the jaggies
-            m = cv2.GaussianBlur(m, (0, 0), max(0.6, 0.0015 * max(W, H)))
+            m = _blur_mask(m, p['soft'] / 100 * 0.025 * side)
+        else:                   # no soft edge: just smooth the jaggies
+            m = _blur_mask(m, max(0.6, 0.0015 * max(W, H)))
         g = g * m + (1 - m)    # masked-out areas become white
     out = Image.fromarray((g * 255 + 0.5).astype(np.uint8), 'L')
     return out.crop(crop)
 
 
-def prepare_rgb(im, prep, mask=None):
+def prepare_rgb(im: Image.Image, prep: Optional[PrepSettings], mask: Optional[np.ndarray] = None) -> Image.Image:
     """Like prepare, in colour (for colour layers): each channel gets the same tone,
     levels, sharpening, cut-out and crop."""
     return Image.merge('RGB', [prepare(ch, prep, mask) for ch in im.convert('RGB').split()])
@@ -178,21 +185,29 @@ FACE_MODEL = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'models',
                           'face_detection_yunet_2023mar.onnx')
 
 
-def face_detector_status():
+def face_detector_available() -> bool:
+    """True when find_faces can look for faces (OpenCV 4's Haar finder, or OpenCV 5 with the
+    YuNet model file)."""
+    return cv2 is not None and (hasattr(cv2, 'CascadeClassifier') or
+                                (hasattr(cv2, 'FaceDetectorYN') and os.path.isfile(FACE_MODEL)))
+
+
+def face_detector_status() -> str:
     """'' when faces can be found, otherwise why not (for the window)."""
+    if face_detector_available():
+        return ''
     if cv2 is None:
         return 'Face-aware detail needs opencv-python.'
-    if hasattr(cv2, 'CascadeClassifier') or (hasattr(cv2, 'FaceDetectorYN') and os.path.isfile(FACE_MODEL)):
-        return ''
     return ('Face-aware detail needs the face model file ' + os.path.basename(FACE_MODEL)
             + ' in the models folder (OpenCV 5 has no built-in face finder).')
 
 
-def find_faces(im, max_side=900):
+def find_faces(im: Image.Image, max_side: int = 900) -> list[Box]:
     """Faces in an oriented picture, as boxes (x0, y0, x1, y1) in fractions, largest first.
     OpenCV 4: its built-in Haar face finder. OpenCV 5: the YuNet model in models/.
-    [] when there is no detector (see face_detector_status) or no face."""
-    if face_detector_status():
+    [] when no face is found, and also when there is no detector: callers that need to tell
+    the two apart check face_detector_available() (the window shows face_detector_status())."""
+    if not face_detector_available():
         return []
     small = shrink(im.convert('RGB'), max_side)
     w, h = small.size
@@ -217,15 +232,15 @@ FACE_CROP_EYE = 0.42       # auto-crop: the face centre sits this far down the c
 SUBJECT_PAD = 0.06         # auto-crop to a cut-out: room round the subject, per side
 
 
-def drawing_aspect(s):
+def drawing_aspect(s: Settings) -> float:
     """Width / height of the area the drawing fills on the paper (paper minus margins)."""
     s = {**DEFAULTS, **s}
     pw, ph = paper_size(s)
-    m = content_margin(s)
+    m = drawing_margin(s)
     return max(pw - 2 * m, 1.0) / max(ph - 2 * m, 1.0)
 
 
-def mask_box(mask, thresh=0.5):
+def mask_box(mask: np.ndarray, thresh: float = 0.5) -> Optional[Box]:
     """Bounding box (x0, y0, x1, y1) in fractions of the kept part of a cut-out mask, or None."""
     m = np.asarray(mask, np.float32)
     ys, xs = np.nonzero(m > thresh * (255 if m.max() > 1 else 1))
@@ -235,7 +250,7 @@ def mask_box(mask, thresh=0.5):
     return xs.min() / W, ys.min() / H, (xs.max() + 1) / W, (ys.max() + 1) / H
 
 
-def auto_crop(box, W, H, aspect, face=True):
+def auto_crop(box: Box, W: int, H: int, aspect: float, face: bool = True) -> Box:
     """Crop (fractions) with the shape of the drawing area (aspect = width / height) round a
     subject box (fractions of a W x H picture). face=True frames head and shoulders with the
     face a bit above the middle; face=False fits the whole box with a little room. The crop is
@@ -262,14 +277,14 @@ def auto_crop(box, W, H, aspect, face=True):
     return left / W, top / H, (left + w) / W, (top + h) / H
 
 
-def blank_page(s, long_side=2000):
+def blank_page(s: Settings, long_side: int = 2000) -> Image.Image:
     """A white RGB picture with the shape of the drawing area, for the pattern-art styles."""
     aspect = drawing_aspect(s)
     w, h = (long_side, round(long_side / aspect)) if aspect >= 1 else (round(long_side * aspect), long_side)
     return Image.new('RGB', (max(1, w), max(1, h)), 'white')
 
 
-def prepare_detail(im, prep, max_side=600):
+def prepare_detail(im: Image.Image, prep: Optional[PrepSettings], max_side: int = 600) -> Optional[np.ndarray]:
     """Dot-density factor map for the prepared picture (same crop), from the detail brushes
     ('more' / 'less' / 'none' strokes) and, with face_detail on, the face boxes. 1 = as the
     tone says. Returns a float32 array, or None when nothing changes the detail."""
@@ -312,7 +327,7 @@ REGION_KIND = 'style2'      # brush strokes of this kind mark where the second s
 REGION_MIN_SHARE = 0.02     # a region with less of the picture's ink than this is ignored
 
 
-def prepare_region(im, prep, max_side=600):
+def prepare_region(im: Image.Image, prep: Optional[PrepSettings], max_side: int = 600) -> Optional[np.ndarray]:
     """Map (same crop as prepare) that is 1 where the second-style brush painted, else 0, or
     None when there are no such strokes."""
     p = {**PREP_DEFAULTS, **(prep or {})}
@@ -337,7 +352,7 @@ def prepare_region(im, prep, max_side=600):
     return out[y0:y1, x0:x1]
 
 
-def split_region(dens, region):
+def split_region(dens: np.ndarray, region: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """(density outside the region, density inside it): region resized to dens, split at 0.5."""
     H, W = dens.shape
     m = np.asarray(Image.fromarray(np.asarray(region, np.float32), 'F').resize(
@@ -345,7 +360,7 @@ def split_region(dens, region):
     return np.where(m, 0, dens), np.where(m, dens, 0)
 
 
-def join_lines(a, ja, b, jb, spacing):
+def join_lines(a: Points, ja: JumpMask, b: Points, jb: JumpMask, spacing: float) -> tuple[Points, JumpMask]:
     """One line: a, then b, each turned round as needed so the move between them is the
     shortest of the four ways. That move is a jump when longer than 3 dot spacings."""
     ja, jb = np.asarray(ja, bool), np.asarray(jb, bool)
@@ -363,7 +378,7 @@ def join_lines(a, ja, b, jb, spacing):
     return np.r_[a, b], np.r_[ja, d > 3 * spacing, jb]
 
 
-def apply_detail(dens, detail):
+def apply_detail(dens: np.ndarray, detail: Optional[np.ndarray]) -> np.ndarray:
     """dens scaled by a prepare_detail map (resized to fit), capped at 1."""
     if detail is None:
         return dens

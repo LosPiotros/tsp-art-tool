@@ -5,12 +5,13 @@ import math
 
 import numpy as np
 
+from core_types import PathJumps, Points
 import line_styles
-from style_registry import LineStyle, register
+from style_registry import LineStyle, StyleInputs, register
 from styles._trochoid import loops_along
 
 
-def spiral_base(W, H, spacing):
+def spiral_base(W: float, H: float, spacing: float) -> Points:
     """Archimedean spiral r = spacing * theta / 2pi from the centre to the largest circle in
     the picture, sampled about spacing/10 apart along the curve."""
     cx, cy, R = W / 2, H / 2, min(W, H) / 2 - spacing / 2
@@ -21,7 +22,7 @@ def spiral_base(W, H, spacing):
     return np.c_[cx + r * np.cos(theta), cy + r * np.sin(theta)]
 
 
-def make(inp):
+def make(inp: StyleInputs) -> PathJumps:
     H, W = inp.shape
     spacing = line_styles.LINE_SPACING * math.sqrt(W * H / inp.n)
     dark = line_styles.line_darkness(inp.dens, spacing)

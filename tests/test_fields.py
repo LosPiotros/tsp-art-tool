@@ -1,6 +1,7 @@
 """core_fields: every field a front end shows edits a real setting, within its own range."""
 import core_defaults
 import core_fields
+import style_registry
 
 
 def test_fields_edit_real_settings_within_range():
@@ -20,7 +21,7 @@ def test_fields_edit_real_settings_within_range():
 def test_every_style_is_in_one_group_with_a_short_name():
     st = core_fields.styles()
     keys = [s['key'] for s in st]
-    assert sorted(keys) == sorted(s.key for s in core_defaults.style_registry.all_styles())
+    assert sorted(keys) == sorted(s.key for s in style_registry.all_styles())
     assert all(s['group'] != 'other' for s in st), [s['key'] for s in st if s['group'] == 'other']
     assert all(s['name'] and '(' not in s['name'] and s['description'] for s in st)
     assert core_fields.short_name('Art: rose curve (no picture)') == 'Rose curve'
@@ -39,7 +40,7 @@ def test_advice_picks_a_style_for_each_kind_of_picture():
     blob = Image.fromarray(np.where((xx - 150) ** 2 + (yy - 150) ** 2 < 90 ** 2, 60, 255).astype(np.uint8))
     assert core_advice.kind(blob, [(0, 0, 1, 1)]) == 'subject'          # a cut-out, face or not
     assert core_advice.kind(Image.new('L', (300, 300), 255)) != 'subject'
-    known = {s.key for s in core_defaults.style_registry.all_styles()}
+    known = {s.key for s in style_registry.all_styles()}
     for k in core_advice.RULES:
         assert all(r['key'] in known for r in core_advice.recommend(soft) + [{'key': x} for x, _ in core_advice.RULES[k]])
 

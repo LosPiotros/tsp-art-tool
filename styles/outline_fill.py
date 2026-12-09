@@ -3,25 +3,22 @@ plus a TSP stipple fill for the tone, as one continuous line. The edges are adde
 stippled dots as closely spaced points, so the TSP route runs along each edge as it passes
 (a separate edge-chaining step left short edge pieces for last, with long jumps between)."""
 import math
+from typing import Sequence
 
 import numpy as np
 
-from style_registry import LineStyle, register
-
-try:
-    import cv2
-except ImportError:
-    cv2 = None
+from core_types import PathJumps, Points, Polyline
+from opencv_support import require_cv2
+from style_registry import LineStyle, StyleInputs, register
 
 FILL_SHARE = 0.85        # share of the dots used for the fill (the edges add the rest of the ink)
 MIN_EDGE = 4.0           # edges shorter than this many dot spacings are left out
 EDGE_STEP = 0.5          # points along an edge, this many dot spacings apart
 
 
-def edge_polys(gray_px, spacing):
+def edge_polys(gray_px: np.ndarray, spacing: float) -> list[Polyline]:
     """Main edges of the picture as open polylines (pixel points)."""
-    if cv2 is None:
-        raise ValueError('Outline + fill needs opencv-python (pip install opencv-python).')
+    cv2 = require_cv2('Outline + fill')
     blur = cv2.GaussianBlur(gray_px, (0, 0), max(1.5, spacing / 3))
     # thresholds from the picture's own edge strength (Canny's L1 gradient), so a big, blurred
     # picture finds its edges as well as a small sharp one
@@ -50,7 +47,7 @@ def edge_polys(gray_px, spacing):
     return polys
 
 
-def resample(polys, step):
+def resample_polys(polys: Sequence[Polyline], step: float) -> Points:
     """Points every `step` px along polylines ((points, closed) pairs)."""
     out = []
     for a, closed in polys:
@@ -62,12 +59,12 @@ def resample(polys, step):
     return np.concatenate(out) if out else np.zeros((0, 2))
 
 
-def make(inp):
+def make(inp: StyleInputs) -> PathJumps:
     H, W = inp.shape
     spacing = math.sqrt(W * H / max(inp.n, 1))
     dots = inp.stipple(max(100, int(inp.n * FILL_SHARE)))
     inp.check_cancel()
-    edge = resample(edge_polys(inp.gray_px(), spacing), EDGE_STEP * spacing)
+    edge = resample_polys(edge_polys(inp.gray_px(), spacing), EDGE_STEP * spacing)
     pts = np.r_[dots, np.clip(edge, 0, [W - 1e-6, H - 1e-6])]
     path = pts[inp.tsp(pts, style='flowing')]
     return path, inp.jump_mask(path)

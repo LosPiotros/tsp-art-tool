@@ -5,7 +5,6 @@ import numpy as np
 
 import tsp_core as core
 from conftest import make_face
-from test_gui_flow import app  # noqa: F401  (fixture)
 
 
 # --------------------------------------------------------------- 3: levels and sharpen
@@ -105,7 +104,7 @@ def test_ui_prefs_survive_a_broken_file(tmp_path):
 
 def test_gui_drop_opens_picture_and_auto_crop(app, tmp_path):
     from conftest import make_photo
-    from test_gui_flow import pump
+    from conftest import pump
     photo, _ = make_photo()
     pic = str(tmp_path / 'żółw kot.png')
     photo.save(pic)
@@ -185,7 +184,7 @@ def test_blank_page_has_the_drawing_shape():
 
 def test_gui_blank_page_picks_an_art_style(app, monkeypatch, tmp_path):
     import tsp_gui
-    from test_gui_flow import pump
+    from conftest import pump
     monkeypatch.setattr(tsp_gui, 'HOME', str(tmp_path))
     app._blank_page()
     pump(app, lambda: app.photo_small is not None)
@@ -271,7 +270,7 @@ def test_outline_fill_traces_the_edges(face, settings):
     spacing = np.sqrt(c['W'] * c['H'] / 4000)
     from PIL import Image
     gp = np.asarray(face.resize((c['W'], c['H']), Image.Resampling.LANCZOS), np.uint8)
-    edge = of.resample(of.edge_polys(gp, spacing), of.EDGE_STEP * spacing)
+    edge = of.resample_polys(of.edge_polys(gp, spacing), of.EDGE_STEP * spacing)
     assert len(edge) > 50
     from scipy.spatial import cKDTree
     d, _ = cKDTree(c['path_px']).query(edge)
@@ -321,7 +320,7 @@ def test_two_styles_draw_their_own_areas(face, settings):
 
 def test_gui_second_style_brush(app, tmp_path):
     from conftest import make_photo
-    from test_gui_flow import drag, pump
+    from conftest import drag, pump
     photo, _ = make_photo()
     pic = str(tmp_path / 'p.png')
     photo.save(pic)
@@ -390,7 +389,7 @@ def test_colour_layers_export_one_file_per_pen(settings, tmp_path):
 
 def test_gui_colour_preview(app, tmp_path):
     from PIL import Image, ImageDraw
-    from test_gui_flow import pump
+    from conftest import pump
     im = Image.new('RGB', (300, 300), 'white')
     ImageDraw.Draw(im).ellipse((30, 30, 270, 270), fill=(205, 35, 45))
     pic = str(tmp_path / 'red.png')
@@ -405,7 +404,7 @@ def test_gui_colour_preview(app, tmp_path):
 def test_gui_colour_generate_and_reexport(app, tmp_path):
     import os
     from PIL import Image, ImageDraw
-    from test_gui_flow import pump
+    from conftest import pump
     im = Image.new('RGB', (300, 300), 'white')
     d = ImageDraw.Draw(im)
     d.ellipse((30, 30, 200, 200), fill=(205, 35, 45))
@@ -446,7 +445,7 @@ def test_auto_tune_returns_the_best_pair(face, settings):
 
 
 def test_gui_auto_tune_applies_and_can_be_undone(app, tmp_path):
-    from test_gui_flow import pump
+    from conftest import pump
     from conftest import make_face
     pic = str(tmp_path / 'f.png')
     make_face(300).convert('RGB').save(pic)

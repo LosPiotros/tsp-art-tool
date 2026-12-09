@@ -1,9 +1,12 @@
-"""core_defaults.py - the settings and their defaults, papers, style lists, shared constants.
-Part of the TSP engine; tsp_core re-exports everything here, so use core.<name> from outside."""
+"""core_defaults.py - the settings and their defaults, papers, option lists, shared constants.
+Part of the TSP engine; tsp_core re-exports everything here, so use core.<name> from outside.
+
+This module only holds data: importing it does not load the line style plugins. The style
+lists (LINE_STYLES, LINE_STYLE_LABELS, ...) are computed from style_registry when first read
+(see __getattr__ at the end), so they always match the registered plugins."""
 from typing import Any
 
-import line_styles
-import style_registry
+from core_types import PrepSettings, Settings
 from machine import MachineConfig
 
 
@@ -16,23 +19,15 @@ PAPERS = {  # portrait width, height in mm
 
 # Line styles: key -> Or-opt pruning factor (classic needs a looser limit to stay as short as before)
 TSP_STYLES = {'flowing': 1.0, 'classic': 1.5}     # TSP start route -> Or-opt reach
-# Line styles are plugins (style_registry.py, styles/). These lists are built from them.
-_STYLE_LIST = style_registry.all_styles()
-LINE_STYLES = tuple(st.key for st in _STYLE_LIST)
-LINE_STYLE_LABELS = {st.label: st.key for st in _STYLE_LIST}
-LINE_STYLE2_LABELS = {'(none - one style)': 'none', **LINE_STYLE_LABELS}   # the region brush's style
-LOOP_STYLES = tuple(st.key for st in _STYLE_LIST if st.kind == 'loop')
-PATTERN_STYLES = tuple(st.key for st in _STYLE_LIST if st.kind == 'pattern')   # count is "detail"
-LINE_SPACING = line_styles.LINE_SPACING
-CIRCLE_SHARE = line_styles.CIRCLE_SHARE
+NO_SECOND_STYLE = '(none - one style)'            # label of 'none' in the region brush's list
 SMOOTH_LABELS = {'Off': 'off', 'Light': 'light', 'Strong': 'strong'}
 TONE_LABELS = {'Gamma (set by hand)': 'gamma', 'Ink-aware (pen width and dots)': 'ink'}
 FEED_STEP = 50.0       # speed by area: F values are rounded to this many mm/min
 JUMP_FACTOR = 5.0      # a move longer than this many local dot spacings is a "jump"
-COARSE_SHARE = 0.7          # share of stippling iterations done at half size
 COARSE_MIN_SIDE = 200       # no coarse phase below this half-size side (quick preview etc.)
 # Stippling stages (size divisor, share of the iterations), coarse to fine. Measured on the cat
-# (10k / 30k / 60k dots, 4 threads): 1.3x / 1.9x / 1.9x faster than half-then-full (COARSE_SHARE)
+# (10k / 30k / 60k dots, 4 threads): 1.3x / 1.9x / 1.9x faster than the old half-then-full
+# split (70% of the iterations at half size)
 # with the same density fidelity and dot evenness (Android repo bench/lloyd_quality.py).
 STIPPLE_STAGES = ((4, 0.50), (2, 0.24), (1.5, 0.16), (1, 0.10))
 
@@ -45,7 +40,7 @@ ENDPOINTS = {  # label -> key
     'Closest to home': 'home',
 }
 
-DEFAULTS: dict[str, Any] = {
+DEFAULTS: Settings = {
     'image': '',
     # drawing
     'stipples': 30000,
@@ -91,7 +86,7 @@ DEFAULTS: dict[str, Any] = {
     'gcode_dir': '',
 }
 
-PREP_DEFAULTS: dict[str, Any] = {
+PREP_DEFAULTS: Settings = {
     'rotate': 0,          # 0, 90, 180, 270 (counter-clockwise)
     'flip': False,
     'crop': None,         # (x0, y0, x1, y1) as fractions of the turned image
@@ -126,16 +121,43 @@ DRAFT_GENERATIONS = 4
 
 
 class Cancelled(Exception):
-    pass
+    """Raised inside the engine when the Stop button (the cancel token) is set."""
 
 
-def _noop(*_a, **_k):
-    pass
+def noop(*_a: Any, **_k: Any) -> None:
+    """Default progress / log callback that does nothing."""
 
 
-def rembg_available():
+_noop = noop    # the old name; the phone app's tspapp.py still uses it
+
+
+def rembg_available() -> bool:
+    """True when the optional rembg package (AI background removal) can be imported."""
     try:
         import rembg  # noqa: F401
         return True
     except (Exception, SystemExit):   # a broken install can raise SystemExit; Ctrl+C still stops
         return False
+
+
+def _style_tables() -> dict[str, Any]:
+    import style_registry
+    labels = style_registry.labels()
+    return {
+        'LINE_STYLES': style_registry.keys(),
+        'LINE_STYLE_LABELS': labels,
+        'LINE_STYLE2_LABELS': {NO_SECOND_STYLE: 'none', **labels},   # the region brush's style
+        'LOOP_STYLES': style_registry.keys('loop'),
+        'PATTERN_STYLES': style_registry.keys('pattern'),          # their count is "detail"
+    }
+
+
+STYLE_TABLES = ('LINE_STYLES', 'LINE_STYLE_LABELS', 'LINE_STYLE2_LABELS', 'LOOP_STYLES',
+                'PATTERN_STYLES')
+
+
+def __getattr__(name: str) -> Any:
+    """LINE_STYLES and the other style lists, read from the plugin registry on each access."""
+    if name in STYLE_TABLES:
+        return _style_tables()[name]
+    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')

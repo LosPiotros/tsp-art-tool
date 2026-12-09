@@ -65,7 +65,7 @@ def test_prep_comes_back_with_tuples(tmp_path):
 
 def test_generate_adds_to_gallery_and_settings_come_back(tmp_path, monkeypatch, private_gallery):
     import tsp_gui
-    from test_views import pump
+    from conftest import pump_for as pump
     monkeypatch.setattr(tsp_gui, 'CONFIG', str(tmp_path / 'config.json'))
     monkeypatch.setattr(tsp_gui, 'PRESETS', str(tmp_path / 'presets.json'))
     monkeypatch.setattr(tsp_gui, 'GALLERY', private_gallery)

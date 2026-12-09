@@ -1,20 +1,25 @@
 """core_stipple.py - the dot density map and weighted-Voronoi stippling.
 Part of the TSP engine; tsp_core re-exports everything here, so use core.<name> from outside."""
+from typing import Callable, Optional
+
 import numpy as np
 from PIL import Image
 from scipy.spatial import cKDTree
-try:
-    import cv2
-except ImportError:
-    cv2 = None
 
-from core_defaults import COARSE_MIN_SIDE, STIPPLE_STAGES, Cancelled, _noop
+from core_defaults import COARSE_MIN_SIDE, STIPPLE_STAGES, Cancelled, noop
 from core_paper import fit_params
 from core_image import apply_detail
+from core_types import CancelToken, LogFn, Points, ProgressFn, Settings
+from opencv_support import cv2
+
+INK_MAX = 0.995            # ink-aware tone: never ask for more than this ink cover
+INK_SEARCH_STEPS = 40      # bisection steps when looking for the reachable ink cover
+CLAHE_CLIP, CLAHE_TILES = 2.5, (8, 8)   # the detail boost (local contrast)
+WHITE_KEPT = 250           # grey levels from this up stay white through the detail boost
 
 
 # =========================================================================== density
-def ink_level(dark, n, pen_mm, mm_per_px):
+def ink_level(dark: np.ndarray, n: int, pen_mm: float, mm_per_px: float) -> float:
     """Ink-aware tone: the darkest point c (0..1) that n dots can reach with this pen.
     A TSP line through dots spaced d mm apart covers about 1 - exp(-pen/d) of the paper, and
     d = 1/sqrt(dots per mm2). Asking for coverage c*dark everywhere needs dot density
@@ -22,13 +27,13 @@ def ink_level(dark, n, pen_mm, mm_per_px):
     area = mm_per_px ** 2
     need = n * pen_mm ** 2
 
-    def dots_for(c):
+    def dots_for(c: float) -> float:
         return float((np.log1p(-c * dark) ** 2).sum()) * area
 
-    if dots_for(0.995) <= need:
-        return 0.995
-    lo, hi = 0.0, 0.995
-    for _ in range(40):
+    if dots_for(INK_MAX) <= need:
+        return INK_MAX
+    lo, hi = 0.0, INK_MAX
+    for _ in range(INK_SEARCH_STEPS):
         mid = (lo + hi) / 2
         if dots_for(mid) < need:
             lo = mid
@@ -37,7 +42,8 @@ def ink_level(dark, n, pen_mm, mm_per_px):
     return lo
 
 
-def density(gray, res, s, log=_noop, mm_per_px=None):
+def density(gray: Image.Image, res: int, s: Settings, log: LogFn = noop,
+            mm_per_px: Optional[float] = None) -> np.ndarray:
     """Grey PIL image -> dot density 0..1 (darker = more dots). The ink-aware tone model needs
     mm_per_px (paper mm per pixel at this resolution); without it gamma is used."""
     h = max(1, round(res * gray.height / gray.width))
@@ -48,8 +54,8 @@ def density(gray, res, s, log=_noop, mm_per_px=None):
         else:
             # local contrast boost so features like eyes stand out from fur of
             # similar brightness; the white background stays white
-            cl = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8)).apply(g)
-            g = np.where(g >= 250, 255, cl).astype(np.uint8)
+            cl = cv2.createCLAHE(clipLimit=CLAHE_CLIP, tileGridSize=CLAHE_TILES).apply(g)
+            g = np.where(g >= WHITE_KEPT, 255, cl).astype(np.uint8)
     light = g.astype(np.float32) / 255
     cut = float(s['white_cutoff'])
     dark = np.clip(((1 - light) - cut) / (1 - cut), 0, 1)
@@ -64,13 +70,14 @@ def density(gray, res, s, log=_noop, mm_per_px=None):
     return dark ** float(s['gamma'])
 
 
-def mm_per_px_at(gray, res, s):
+def mm_per_px_at(gray: Image.Image, res: int, s: Settings) -> float:
     """Paper mm per pixel when gray is worked on at width res (for the ink-aware tone)."""
     h = max(1, round(res * gray.height / gray.width))
     return fit_params(res, h, s)[0]
 
 
-def density_view(gray, s, size=700, detail_map=None):
+def density_view(gray: Image.Image, s: Settings, size: int = 700,
+                 detail_map: Optional[np.ndarray] = None) -> Image.Image:
     """What the dots see, as a picture (black = most dots)."""
     d = apply_detail(density(gray, size, s, mm_per_px=mm_per_px_at(gray, size, s)), detail_map)
     d = d / max(d.max(), 1e-6)
@@ -86,7 +93,7 @@ class _Blocks:
     corner pixels of a BLOCK x BLOCK patch have the same nearest dot, every pixel in the patch
     has it too; only corners and mixed patches are looked up in the k-d tree."""
 
-    def __init__(self, xs, ys, W, H, k=BLOCK):
+    def __init__(self, xs: np.ndarray, ys: np.ndarray, W: int, H: int, k: int = BLOCK):
         cx = np.arange(0, W, k)
         cx = cx if cx[-1] == W - 1 else np.r_[cx, W - 1]
         cy = np.arange(0, H, k)
@@ -98,7 +105,8 @@ class _Blocks:
         bj = np.minimum(xs // k, len(cx) - 2)
         self.block = (bi * (len(cx) - 1) + bj).astype(np.intp)
 
-    def labels(self, tree, pix):
+    def labels(self, tree: cKDTree, pix: Points) -> np.ndarray:
+        """Index of the nearest dot for every pixel in pix."""
         L = tree.query(self.corners, workers=-1)[1].reshape(self.shape)
         tl = L[:-1, :-1]
         same = (tl == L[:-1, 1:]) & (tl == L[1:, :-1]) & (tl == L[1:, 1:])
@@ -109,9 +117,12 @@ class _Blocks:
         return lab
 
 
-def _lloyd(dens, pts, iters, progress, cancel, cost_done, cost_total, gen0, gens, on_dots=None):
+def _lloyd(dens: np.ndarray, pts: Points, iters: int, cancel: Optional[CancelToken],
+           after_round: Callable[[int], None],
+           on_dots: Optional[Callable[[Points], None]] = None) -> Points:
     """Lloyd iterations of weighted Voronoi stippling on one density grid. on_dots(pts), if
-    given, sees the dots after every round (in this grid's pixels)."""
+    given, sees the dots after every round (in this grid's pixels); then after_round(i) is
+    called with the round just done (from 0). Stops early once no dot moves."""
     n = len(pts)
     ys, xs = np.nonzero(dens > 0)
     w = dens[ys, xs].astype(np.float64)
@@ -134,14 +145,13 @@ def _lloyd(dens, pts, iters, progress, cancel, cost_done, cost_total, gen0, gens
         pts = new
         if on_dots is not None:
             on_dots(pts)
-        progress((cost_done + (it + 1) * len(pix)) / cost_total,
-                 f'generation {gen0 + it + 1} of {gens}')
+        after_round(it)
         if settled:
             break
     return pts
 
 
-def _stages(H, W, iters, coarse_share):
+def _stages(H: int, W: int, iters: int, coarse_share: Optional[float]) -> list[tuple[float, int]]:
     """[(size divisor, iterations), ...] coarse to fine, adding up to iters. A stage whose
     picture would be smaller than COARSE_MIN_SIDE gives its iterations to the next one."""
     if coarse_share is None:
@@ -163,7 +173,9 @@ def _stages(H, W, iters, coarse_share):
     return out
 
 
-def stipple(dens, n, iters, progress=_noop, cancel=None, seed=1, coarse_share=None, on_dots=None):
+def stipple(dens: np.ndarray, n: int, iters: int, progress: ProgressFn = noop,
+            cancel: Optional[CancelToken] = None, seed: int = 1, coarse_share: Optional[float] = None,
+            on_dots: Optional[Callable[[Points], None]] = None) -> Points:
     """Weighted Voronoi stippling (Secord 2002) by Lloyd relaxation on the pixel grid.
     Coarse-to-fine (STIPPLE_STAGES): most iterations run on shrunk copies of the density, where
     a round is far cheaper; the last ones refine at full size. coarse_share (a number) uses the
@@ -184,8 +196,12 @@ def stipple(dens, n, iters, progress=_noop, cancel=None, seed=1, coarse_share=No
     done, gen = 0, 0
     for d, it in grids:
         scale = np.array([d.shape[1] / W, d.shape[0] / H])
+        cells = int((d > 0).sum())          # the work of one round on this grid
         cb = None if on_dots is None else (lambda q, scale=scale: on_dots(q / scale))
-        pts = _lloyd(d, pts * scale, it, progress, cancel, done, total, gen, iters, cb) / scale
-        done += it * int((d > 0).sum())
+
+        def after_round(i: int, done: int = done, gen: int = gen, cells: int = cells) -> None:
+            progress((done + (i + 1) * cells) / total, f'generation {gen + i + 1} of {iters}')
+        pts = _lloyd(d, pts * scale, it, cancel, after_round, cb) / scale
+        done += it * cells
         gen += it
     return pts

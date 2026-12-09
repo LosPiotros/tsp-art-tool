@@ -1,10 +1,13 @@
 """Helper for styles that draw loops while travelling along a base line."""
+from typing import Callable, Optional
+
 import numpy as np
 
-from line_styles import _sample
+from core_types import JumpMask, Points
+from line_styles import sample_darkness
 
 
-def resample(base, step):
+def resample_line(base: Points, step: float) -> tuple[Points, np.ndarray]:
     """Points along the polyline `base` about `step` apart (keeps the first and last point).
     Returns (points, index of the base segment each point lies on)."""
     seg = np.linalg.norm(np.diff(base, axis=0), axis=1)
@@ -18,13 +21,14 @@ def resample(base, step):
     return base[i] + (base[i + 1] - base[i]) * f[:, None], i
 
 
-def loops_along(base, dark, radius, wavelength, step, seed=1, wobble=0.0):
+def loops_along(base: Points, dark: np.ndarray, radius: float, wavelength: float, step: float,
+                seed: int = 1, wobble: float = 0.0) -> Points:
     """A line that circles round a point moving along `base`: p = base + r (cos a, sin a).
     radius(d) and wavelength(d) map darkness 0..1 (sampled from the `dark` map) to the loop
     radius and the base distance per full turn. wobble > 0 varies the radius randomly
     (hand-drawn look). Returns the points."""
-    P, _ = resample(base, step)
-    d = _sample(dark, P)
+    P, _ = resample_line(base, step)
+    d = sample_darkness(dark, P)
     r = radius(d)
     if wobble:
         rng = np.random.default_rng(seed)
@@ -36,7 +40,8 @@ def loops_along(base, dark, radius, wavelength, step, seed=1, wobble=0.0):
     return out
 
 
-def along_runs(base, jumps, make_run):
+def along_runs(base: Points, jumps: Optional[JumpMask],
+               make_run: Callable[[Points], Points]) -> tuple[Points, JumpMask]:
     """Apply make_run(polyline) -> points to each run of `base` between long jumps, and
     join the runs. Returns (points, jumps) where the joins are the jumps."""
     cuts = np.flatnonzero(jumps) + 1

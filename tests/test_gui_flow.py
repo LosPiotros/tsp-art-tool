@@ -13,61 +13,9 @@ import pytest
 
 tk = pytest.importorskip('tkinter')
 
-from conftest import make_photo  # noqa: E402
+from conftest import drag, make_photo, pump  # noqa: E402,F401  (app is a conftest fixture)
 
 G1 = re.compile(r'^G1 X-?\d+\.\d{2} Y-?\d+\.\d{2}$')
-
-
-class Ev:
-    def __init__(self, x, y):
-        self.x, self.y = x, y
-
-
-@pytest.fixture
-def app(tmp_path, monkeypatch):
-    try:
-        root = tk.Tk()
-        root.destroy()
-    except Exception as e:  # no display (CI) or broken Tk
-        pytest.skip(f'no usable Tk display: {e}')
-    import tsp_gui
-    monkeypatch.setattr(tsp_gui, 'CONFIG', str(tmp_path / 'settings.json'))
-    monkeypatch.setattr(tsp_gui, 'PRESETS', str(tmp_path / 'presets.json'))
-    boxes = []
-    for name in ('showerror', 'showwarning', 'showinfo'):
-        monkeypatch.setattr(tsp_gui.messagebox, name,
-                            lambda *a, _n=name, **k: boxes.append((_n,) + a))
-    monkeypatch.setattr(tsp_gui.messagebox, 'askyesno', lambda *a, **k: True)
-    monkeypatch.setattr(tsp_gui.simpledialog, 'askstring', lambda *a, **k: 'Test preset')
-    a = tsp_gui.App()
-    a.boxes = boxes
-    a.v['out_dir'].set(str(tmp_path))
-    a.v['gcode_dir'].set(str(tmp_path))
-    a.update()
-    yield a
-    a.cancel.set()
-    a.destroy()
-
-
-def pump(app, cond, timeout=120.0):
-    """Run the Tk event loop until cond() is true."""
-    t0 = time.time()
-    while time.time() - t0 < timeout:
-        app.update()
-        if cond():
-            return
-        time.sleep(0.02)
-    raise AssertionError(f'timed out after {timeout} s waiting for {cond}')
-
-
-def drag(app, tool, a, b):
-    """Mouse drag on the picture from fraction a to fraction b."""
-    app.tool.set(tool)
-    x0, y0, w, h = app._disp
-    app._mouse_down(Ev(x0 + a[0] * w, y0 + a[1] * h))
-    app._mouse_move(Ev(x0 + (a[0] + b[0]) / 2 * w, y0 + (a[1] + b[1]) / 2 * h))
-    app._mouse_up(Ev(x0 + b[0] * w, y0 + b[1] * h))
-    app.update()
 
 
 def test_full_flow(app, tmp_path):

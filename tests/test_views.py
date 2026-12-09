@@ -1,12 +1,12 @@
 """Before / after view (24), live draft preview (58) and the safe-to-plot label (13)."""
 import os
-import time
 
 import numpy as np
 import pytest
 
 import tsp_core as core
 from conftest import make_face
+from conftest import pump_for  # noqa: E402
 
 
 @pytest.mark.parametrize('pen', [0.1, 0.3, 0.8])
@@ -44,39 +44,29 @@ def app(tmp_path, monkeypatch):
     a.destroy()
 
 
-def pump(app, sec, until=None):
-    t = time.time()
-    while time.time() - t < sec:
-        app.update()
-        if until and until():
-            return True
-        time.sleep(0.01)
-    return False
-
-
 def test_draft_preview_comes_first_then_the_quick_one(app, tmp_path):
     import tsp_gui
     p = str(tmp_path / 'face.png')
     make_face(500).convert('RGB').save(p)
     app._open_picture(p)
-    pump(app, 2.5)
+    pump_for(app, 2.5)
     shown = []
     orig = app._draw_quick
     app._draw_quick = lambda: (shown.append(app.quick[2] if app.quick else None), orig())
     label = next(k for k, v in tsp_gui.core.LINE_STYLE_LABELS.items() if v == 'spiral')
     app.v['line_style'].set(label)
-    assert pump(app, 6, until=lambda: 'quick' in shown)
+    assert pump_for(app, 6, until=lambda: 'quick' in shown)
     assert shown[0] == 'draft' and shown[-1] == 'quick'
 
 
 def test_safe_label_follows_the_placement(app):
-    pump(app, 0.3)
+    pump_for(app, 0.3)
     assert app.safe_lbl.cget('text').startswith('Safe to plot')
     app.v['paper_top_y'].set('400')
-    pump(app, 0.3)
+    pump_for(app, 0.3)
     assert 'sticks out' in app.safe_lbl.cget('text')
     app.v['m28'].set('abc')
-    pump(app, 0.3)
+    pump_for(app, 0.3)
     assert 'Cannot check' in app.safe_lbl.cget('text')
 
 
@@ -97,7 +87,7 @@ def test_history_jump_and_labels():
 
 
 def test_history_panel_jumps_back(app):
-    pump(app, 0.3)
+    pump_for(app, 0.3)
     app.v['stipples'].set('12345')
     app._flush()
     app.v['gamma'].set('1.5')
@@ -119,11 +109,11 @@ def test_before_after_view_after_generate(app, tmp_path):
     app.v['out_dir'].set(str(tmp_path))
     app.v['gcode_dir'].set(str(tmp_path))
     app._start()
-    assert pump(app, 120, until=lambda: app.result is not None)
+    assert pump_for(app, 120, until=lambda: app.result is not None)
     before, after = app.result['before_after']
     assert before.size == after.size
     app.views.select(app.cv_ba)
-    pump(app, 0.3)
+    pump_for(app, 0.3)
     assert app._ba_box is not None
     assert os.path.isfile(app.result['files']['gcode'])
 
@@ -144,13 +134,13 @@ def test_variants_view_makes_previews_and_click_uses_one(app, tmp_path):
     p = str(tmp_path / 'face.png')
     make_face(400).convert('RGB').save(p)
     app._open_picture(p)
-    pump(app, 1.0)
+    pump_for(app, 1.0)
     app.var_kind.set(core.VARIANT_KINDS['smooth'])
     app.views.select(app.var_box)
     app._make_variants()
-    assert pump(app, 60, until=lambda: all(it['img'] is not None for it in app.var_items))
+    assert pump_for(app, 60, until=lambda: all(it['img'] is not None for it in app.var_items))
     assert len(app.var_items) == 3 and 'Click one' in app.var_lbl.cget('text')
-    pump(app, 0.3)
+    pump_for(app, 0.3)
     x0, y0, x1, y1 = app.var_cells[2]
     app._variant_click(type('E', (), {'x': (x0 + x1) / 2, 'y': (y0 + y1) / 2})())
     assert tsp_gui.core.SMOOTH_LABELS[app.v['smooth'].get()] == 'strong'

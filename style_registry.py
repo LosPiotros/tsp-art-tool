@@ -23,11 +23,25 @@ and is a good example.
 import importlib
 import pkgutil
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional
+from typing import Any, Callable, NamedTuple, Optional, Protocol
 
 import numpy as np
 
-KINDS = ('tsp', 'loop', 'pattern')
+from core_types import CancelToken, Endpoint, JumpMask, Points, ProgressFn, Settings, StyleKind
+
+KINDS: tuple[StyleKind, ...] = ('tsp', 'loop', 'pattern')
+
+
+class TspFn(Protocol):
+    """inputs.tsp(pts, style='flowing', fixed_ends=True) -> visiting order (indices of pts)."""
+
+    def __call__(self, pts: Points, style: str = ..., fixed_ends: bool = ...) -> np.ndarray: ...
+
+
+class StyleResult(NamedTuple):
+    """What make() returns. A plain (path, jumps) tuple is accepted as well."""
+    path: Points                 # (N, 2) pixel points on inputs.dens
+    jumps: Optional[JumpMask]    # (N-1,) True on long jumps, or None when there are none
 
 
 @dataclass
@@ -35,61 +49,73 @@ class StyleInputs:
     """What a style gets to work with. The helpers report progress and honour Stop."""
     dens: np.ndarray                     # H x W dot density 0..1 (darker picture = more)
     n: int                               # detail: number of dots (or their equivalent)
-    settings: dict                       # all settings (DEFAULTS merged)
+    settings: Settings                   # all settings (DEFAULTS merged)
     gray_px: Callable[[], np.ndarray]    # the picture as uint8 H x W (0 = black), made on demand
-    stipple: Callable[[int], np.ndarray]                   # dots -> (dots, 2) points
-    tsp: Callable[..., np.ndarray]       # tsp(pts, style='flowing', fixed_ends=True) -> order
-    jump_mask: Callable[[np.ndarray], np.ndarray]          # path -> (N-1,) bool
-    endpoint: Callable[[np.ndarray, str], Optional[int]] = lambda pts, where: None
+    stipple: Callable[[int], Points]     # dots -> (dots, 2) points
+    tsp: TspFn
+    jump_mask: Callable[[Points], JumpMask]
+    endpoint: Callable[[Points, Endpoint], Optional[int]] = lambda pts, where: None
     # endpoint(pts, settings['start_at']) -> index of the dot to start from, None = anywhere
-    progress: Callable[[float, str], None] = lambda f, t: None   # 0..1 within the style's step
-    cancel: Any = None                   # threading.Event or None; check_cancel() raises
+    progress: ProgressFn = lambda f, t: None   # 0..1 within the style's step
+    cancel: Optional[CancelToken] = None # check_cancel() raises Cancelled once it is set
     check_cancel: Callable[[], None] = lambda: None
-    extra: dict = field(default_factory=dict)   # e.g. 'region' map (see tsp_core)
+    extra: dict[str, Any] = field(default_factory=dict)   # e.g. 'region' map (see tsp_core)
 
     @property
-    def shape(self):
+    def shape(self) -> tuple[int, int]:
         return self.dens.shape
+
+
+# make(inputs) -> (path, jumps): a StyleResult or any (array-like, array-like or None) pair
+MakeFn = Callable[[StyleInputs], tuple[Any, Optional[Any]]]
 
 
 @dataclass(frozen=True)
 class LineStyle:
     key: str
     label: str
-    kind: str
-    make: Callable[[StyleInputs], tuple]
+    kind: StyleKind
+    make: MakeFn
     description: str = ''
     order: int = 100                     # position in the list (built-ins 0..99)
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         if self.kind not in KINDS:
             raise ValueError(f'Line style {self.key!r}: kind must be one of {KINDS}')
         if not self.key.isidentifier():
             raise ValueError(f'Line style key {self.key!r} must be a plain word')
 
     @property
-    def count_word(self):
+    def count_word(self) -> str:
         return 'detail' if self.kind == 'pattern' else 'dots'
 
 
-_STYLES: dict = {}
-_LOADED = False
-LOAD_ERRORS: list = []      # (module, message) for plugins that failed to load
+class _Registry:
+    """The registered styles. Plugins are imported on first use (ensure_loaded), not when this
+    module is imported, so importing the engine stays cheap and has no hidden side effects."""
+
+    def __init__(self) -> None:
+        self.styles: dict[str, LineStyle] = {}
+        self.loaded = False
+        self.load_errors: list[tuple[str, str]] = []   # (module, message) for broken plugins
 
 
-def register(style: LineStyle):
+_REGISTRY = _Registry()
+LOAD_ERRORS = _REGISTRY.load_errors     # the same list object; reset() empties it in place
+
+
+def register(style: LineStyle) -> LineStyle:
     """Add a style. A second style with the same key replaces the first one."""
-    _STYLES[style.key] = style
+    _REGISTRY.styles[style.key] = style
     return style
 
 
-def load_plugins():
+def load_plugins() -> None:
     """Import styles/builtin.py, then every other module in styles/ (once). A plugin that
     fails to import is skipped and listed in LOAD_ERRORS instead of stopping the tool."""
-    global _LOADED
-    if _LOADED:
+    if _REGISTRY.loaded:
         return
-    _LOADED = True
+    _REGISTRY.loaded = True
     import styles
     importlib.import_module('styles.builtin')
     names = sorted(m.name for m in pkgutil.iter_modules(styles.__path__)
@@ -99,27 +125,54 @@ def load_plugins():
         try:
             importlib.import_module('styles.' + name)
         except Exception as e:      # one broken plugin must not stop the tool
-            LOAD_ERRORS.append((name, f'{type(e).__name__}: {e}'))
+            _REGISTRY.load_errors.append((name, f'{type(e).__name__}: {e}'))
 
 
-def all_styles():
-    load_plugins()
-    return sorted(_STYLES.values(), key=lambda st: (st.order, st.label))
+ensure_loaded = load_plugins
 
 
-def get(key) -> LineStyle:
-    load_plugins()
+def unregister(key: str) -> None:
+    """Remove a style (for tests that register a temporary one)."""
+    _REGISTRY.styles.pop(key, None)
+
+
+def reset() -> None:
+    """Forget every registered style and load error (for tests). The next lookup loads the
+    plugins again; modules already imported are re-run so their register() calls happen again."""
+    import sys
+    _REGISTRY.styles.clear()
+    _REGISTRY.load_errors.clear()
+    _REGISTRY.loaded = False
+    for name in [m for m in sys.modules if m.startswith('styles.')]:
+        del sys.modules[name]
+
+
+def all_styles() -> list[LineStyle]:
+    """Every style in list order (loads the plugins on first use)."""
+    ensure_loaded()
+    return sorted(_REGISTRY.styles.values(), key=lambda st: (st.order, st.label))
+
+
+def get(key: str) -> LineStyle:
+    """The style with this key (loads the plugins on first use). Raises ValueError if unknown."""
+    ensure_loaded()
     try:
-        return _STYLES[key]
+        return _REGISTRY.styles[key]
     except KeyError:
         raise ValueError(f'Unknown line style {key!r}. Known: ' + ', '.join(keys())) from None
 
 
-def keys():
-    return tuple(st.key for st in all_styles())
+def keys(kind: Optional[StyleKind] = None) -> tuple[str, ...]:
+    """Style keys in list order, optionally only those of one kind."""
+    return tuple(st.key for st in all_styles() if kind is None or st.kind == kind)
 
 
-def finish(path, jumps: Optional[np.ndarray]):
+def labels() -> dict[str, str]:
+    """{label: key} in list order, for choice lists."""
+    return {st.label: st.key for st in all_styles()}
+
+
+def finish(path: Any, jumps: Optional[Any]) -> StyleResult:
     """Check a style's result and fill in jumps=None. Raises ValueError if it breaks the rules."""
     P = np.asarray(path, float)
     if P.ndim != 2 or P.shape[1] != 2 or len(P) < 2:
@@ -129,4 +182,4 @@ def finish(path, jumps: Optional[np.ndarray]):
     J = np.zeros(len(P) - 1, bool) if jumps is None else np.asarray(jumps, bool)
     if J.shape != (len(P) - 1,):
         raise ValueError('The line style returned the wrong number of jump flags.')
-    return P, J
+    return StyleResult(P, J)

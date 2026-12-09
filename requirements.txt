@@ -1,0 +1,8 @@
+# The drawing engine (and the desktop window). Lowest versions known to work: the phone app
+# runs the engine on numpy 1.23 / scipy 1.8 / opencv 4.5 / pillow 11 (Python 3.10).
+numpy>=1.23
+scipy>=1.8
+pillow>=9.1          # Image.Resampling
+opencv-python>=4.5
+# Optional: automatic AI background removal in the window
+#   pip install rembg

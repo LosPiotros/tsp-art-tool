@@ -6,8 +6,9 @@ import math
 import numpy as np
 from scipy.spatial import cKDTree
 
+from core_types import Loops, PathJumps, Points
 import line_styles
-from style_registry import LineStyle, register
+from style_registry import LineStyle, StyleInputs, register
 
 SHARE = line_styles.CIRCLE_SHARE      # one spiral per this many stipples
 SIZE = 0.48                           # biggest spiral radius, as a share of the nearest-dot distance
@@ -16,7 +17,7 @@ MAX_TURNS = 4.0                       # darkest dots
 POINTS_PER_TURN = 20
 
 
-def spiral_at(c, r, turns, start_angle):
+def spiral_at(c: np.ndarray, r: float, turns: float, start_angle: float) -> Points:
     """Points of a spiral round c from radius r in to the centre."""
     n = max(4, int(POINTS_PER_TURN * turns))
     a = np.linspace(0, 2 * math.pi * turns, n)
@@ -24,7 +25,7 @@ def spiral_at(c, r, turns, start_angle):
     return np.c_[c[0] + rad * np.cos(start_angle + a), c[1] + rad * np.sin(start_angle + a)]
 
 
-def spirals_path(dots, dark):
+def spirals_path(dots: Points, dark: np.ndarray) -> Loops:
     """One line through spirals at the dots (TSP order), dark 0..1 per dot.
     Returns (line, index in the line where each spiral starts)."""
     if len(dots) > 1:
@@ -43,13 +44,13 @@ def spirals_path(dots, dark):
     return np.array(out), np.array(starts)
 
 
-def make(inp):
+def make(inp: StyleInputs) -> PathJumps:
     H, W = inp.shape
     dots = inp.stipple(max(10, inp.n // SHARE))
     order = inp.tsp(dots, style='flowing')
     dots = dots[order]
     jumps = inp.jump_mask(dots)
-    dark = line_styles._sample(np.sqrt(inp.dens / max(float(inp.dens.max()), 1e-12)), dots)
+    dark = line_styles.sample_darkness(np.sqrt(inp.dens / max(float(inp.dens.max()), 1e-12)), dots)
     path, starts = spirals_path(dots, dark)
     path = np.clip(path, 0, [W, H])
     J = np.zeros(len(path) - 1, bool)

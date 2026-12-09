@@ -3,7 +3,7 @@ rem Builds TSPArt.exe from tsp_gui.py and the modules next to it (run this on yo
 rem The line styles (styles\) and the face model (models\) go inside the .exe.
 cd /d "%~dp0"
 echo Installing the packages needed to build ...
-python -m pip install --upgrade numpy scipy pillow opencv-python pyinstaller
+python -m pip install --upgrade -r requirements.txt pyinstaller
 if errorlevel 1 goto failed
 echo.
 echo Building TSPArt.exe (takes a few minutes) ...

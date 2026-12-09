@@ -8,10 +8,11 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import minimum_spanning_tree
 from scipy.spatial import Delaunay, QhullError
 
-from style_registry import LineStyle, register
+from core_types import PathJumps, Points
+from style_registry import LineStyle, StyleInputs, register
 
 
-def spanning_tree(pts):
+def spanning_tree(pts: Points) -> list[list[int]]:
     """Neighbour lists of a minimum spanning tree over the Delaunay edges of pts."""
     n = len(pts)
     tri = Delaunay(pts).simplices
@@ -26,7 +27,7 @@ def spanning_tree(pts):
     return adj
 
 
-def walk(pts, adj, root):
+def walk(pts: Points, adj: list[list[int]], root: int) -> np.ndarray:
     """Visit order of a walk round the tree from root (each edge out and back). At every
     fork the branch turning most to the left is taken first, so the line never crosses
     itself."""
@@ -35,7 +36,7 @@ def walk(pts, adj, root):
     seen = np.zeros(len(pts), bool)
     seen[root] = True
 
-    def children(v, parent):
+    def children(v: int, parent: int) -> list[tuple[float, int, float]]:
         h = heading[v]
         kids = []
         for c in adj[v]:
@@ -64,7 +65,7 @@ def walk(pts, adj, root):
     return np.array(out)
 
 
-def make(inp):
+def make(inp: StyleInputs) -> PathJumps:
     pts = inp.stipple(max(10, inp.n // 2))
     root = inp.endpoint(pts, inp.settings.get('start_at', 'auto'))
     if root is None:

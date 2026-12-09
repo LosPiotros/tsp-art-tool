@@ -6,17 +6,23 @@ the point nearest the next stroke, then draws one short join (between letters th
 handwriting). The finished signature is then spliced into the drawing at the drawing point
 nearest to it, out and back, so the only extra line on the paper is one short join.
 """
+from typing import Optional
+
 import numpy as np
 
 import hershey_data
+from core_types import Box, Points
+
+HERSHEY_ZERO = ord('R')         # .jhf files write coordinates as letters, 'R' = 0
+SPLICE_SAMPLES = 200            # splice: look for the join at about this many points of S
 
 FONTS = {'script': hershey_data.SCRIPT, 'plain': hershey_data.PLAIN}
 CAP = 21.0                      # Hershey units from the top of a capital to the baseline (about)
 
 
-def _glyph(line):
+def _glyph(line: str) -> tuple[int, int, list[list[tuple[int, int]]]]:
     """One .jhf line -> (left, right, strokes); strokes are lists of (x, y), Y down."""
-    left, right = ord(line[8]) - 82, ord(line[9]) - 82
+    left, right = ord(line[8]) - HERSHEY_ZERO, ord(line[9]) - HERSHEY_ZERO
     strokes, cur = [], []
     body = line[10:]
     for i in range(0, len(body), 2):
@@ -26,13 +32,14 @@ def _glyph(line):
                 strokes.append(cur)
             cur = []
         else:
-            cur.append((ord(pair[0]) - 82, ord(pair[1]) - 82))
+            cur.append((ord(pair[0]) - HERSHEY_ZERO, ord(pair[1]) - HERSHEY_ZERO))
     if cur:
         strokes.append(cur)
     return left, right, [s for s in strokes if len(s) > 1]
 
 
-def text_strokes(text, font='script', height=5.0):
+def text_strokes(text: str, font: str = 'script', height: float = 5.0
+                 ) -> tuple[list[list[np.ndarray]], float]:
     """The strokes of `text` in mm, (0, 0) at the left end of the baseline, Y down, one list of
     strokes per character. Characters the font does not have are left out. Returns
     (letters, width)."""
@@ -51,7 +58,7 @@ def text_strokes(text, font='script', height=5.0):
     return out, x * k
 
 
-def _join(letters):
+def _join(letters: list[list[np.ndarray]]) -> Points:
     """Strokes -> one polyline. Letters go left to right; inside a letter the stroke nearest the
     line drawn so far comes next. To reach a stroke the pen goes back over drawn ink to the
     point nearest it, draws one straight join to the nearest point of the stroke, and draws the
@@ -81,7 +88,8 @@ def _join(letters):
     return np.asarray(path, float)
 
 
-def signature_line(text, font='script', height=5.0):
+def signature_line(text: str, font: str = 'script', height: float = 5.0
+                   ) -> tuple[Optional[Points], float]:
     """The signature as one polyline in mm, (0, 0) at the left end of the baseline. None if the
     text has nothing to draw."""
     letters, width = text_strokes(text, font, height)
@@ -90,7 +98,9 @@ def signature_line(text, font='script', height=5.0):
     return _join(letters), width
 
 
-def place_signature(line, width, height, rect, paper, at='right', gap=2.0, edge=3.0):
+def place_signature(line: Points, width: float, height: float, rect: Box,
+                    paper: tuple[float, float], at: str = 'right', gap: float = 2.0,
+                    edge: float = 3.0) -> Points:
     """Move the signature under the drawing's rectangle (x0, y0, x1, y1) on the paper, lined up
     with its right (or left) edge; inside the rectangle's corner when there is no room below."""
     x0, y0, x1, y1 = rect
@@ -103,12 +113,13 @@ def place_signature(line, width, height, rect, paper, at='right', gap=2.0, edge=
     return line + [left, base]
 
 
-def splice(P, S):
+def splice(P: Points, S: Points) -> tuple[Points, np.ndarray]:
     """Put the signature S into the drawing line P: at the point of P nearest to S, go to S,
     round all of S and back the same way, then carry on along P. Returns (points, inserted mask)."""
-    d = np.linalg.norm(P[:, None, :] - S[None, ::max(1, len(S) // 200), :], axis=2)
+    every = max(1, len(S) // SPLICE_SAMPLES)
+    d = np.linalg.norm(P[:, None, :] - S[None, ::every, :], axis=2)
     j, kk = np.unravel_index(int(d.argmin()), d.shape)
-    k = int(kk) * max(1, len(S) // 200)
+    k = int(kk) * every
     loop = np.r_[S[k:], S[::-1], S[:k + 1]]
     out = np.r_[P[:j + 1], loop, P[j:]]
     # the second P[j] (back from the signature) is an added point too, so the drawing's own

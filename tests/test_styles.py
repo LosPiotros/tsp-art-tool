@@ -2,6 +2,7 @@
 import numpy as np
 import pytest
 
+import core_image
 import style_registry as R
 import tsp_core as core
 
@@ -10,7 +11,15 @@ NEW = ['tree', 'scribble', 'circle_spiral', 'flowfield']
 
 def test_registry_lists_every_style_once():
     keys = R.keys()
-    assert len(keys) == len(set(keys)) == 21      # 12 + 7 from round 3 (2026-12-06) + 2 subject styles
+    assert len(keys) == len(set(keys))
+    assert not R.LOAD_ERRORS
+    # every plugin module in styles/ (not the _helpers) was loaded
+    import pkgutil
+    import sys
+    import styles
+    plugin_modules = [m.name for m in pkgutil.iter_modules(styles.__path__) if not m.name.startswith('_')]
+    assert all('styles.' + name in sys.modules for name in plugin_modules)
+    assert len(keys) >= len(plugin_modules)
     assert keys[:8] == ('flowing', 'classic', 'circles', 'cells', 'spiral', 'squiggle', 'hilbert',
                         'contour')                     # old order kept for the dropdown
     assert set(NEW) <= set(keys)
@@ -58,7 +67,7 @@ def test_a_dropped_in_plugin_works_end_to_end(face, settings):
         comp = core.compute(face, s)
         assert len(comp['path_px']) == 400 and not comp['jumps'].any()
     finally:
-        R._STYLES.pop('test_wave')
+        R.unregister('test_wave')
 
 
 def test_bad_plugins_are_refused(face, settings):
@@ -71,7 +80,7 @@ def test_bad_plugins_are_refused(face, settings):
         with pytest.raises(ValueError, match='no line'):
             core.compute(face, {**settings, 'line_style': 'test_empty', 'stipples': 2000})
     finally:
-        R._STYLES.pop('test_empty')
+        R.unregister('test_empty')
     with pytest.raises(ValueError, match='Unknown line style'):
         core.compute(face, {**settings, 'line_style': 'wiggly'})
 
@@ -121,9 +130,9 @@ def test_detail_strokes_do_not_touch_the_cutout():
     from conftest import make_photo
     photo, _ = make_photo()
     box = (0.1, 0.08, 0.9, 0.95)
-    core.cv2.setRNGSeed(1)                 # GrabCut's start depends on OpenCV's random state
+    core_image.cv2.setRNGSeed(1)                 # GrabCut's start depends on OpenCV's random state
     a = core.compute_mask(photo, box, [])
-    core.cv2.setRNGSeed(1)
+    core_image.cv2.setRNGSeed(1)
     b = core.compute_mask(photo, box, [('none', 0.1, [(0.5, 0.5)]), ('more', 0.1, [(0.2, 0.2)])])
     assert np.array_equal(a, b)
 
@@ -161,8 +170,8 @@ def _strokes(n=600, seed=0):
 def test_two_opt_joining_is_shorter_and_complete():
     import line_styles as L
     polys = _strokes()
-    a, ja = L._chain(polys, improve=False, with_joins=True)
-    b, jb = L._chain(polys, with_joins=True)
+    a, ja = L.chain_polylines(polys, improve=False, with_joins=True)
+    b, jb = L.chain_polylines(polys, with_joins=True)
     total = sum(len(p) + (1 if closed else 0) for p, closed in polys)
     assert len(a) == len(b) == total
     assert ja.sum() == jb.sum() == len(polys) - 1

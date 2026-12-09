@@ -6,8 +6,9 @@ import math
 import numpy as np
 from scipy.ndimage import gaussian_filter, map_coordinates, sobel
 
-from line_styles import _chain, long_joins
-from style_registry import LineStyle, register
+from core_types import PathJumps, Points
+from line_styles import chain_polylines, long_joins
+from style_registry import LineStyle, StyleInputs, register
 
 STROKE_SHARE = 5        # one stroke per this many stipples
 STROKE_LEN = 7.0        # stroke length in dot spacings
@@ -15,7 +16,7 @@ STEPS = 14              # points per half stroke
 DEFAULT_ANGLE = math.radians(35)   # hatching angle where the picture has no direction
 
 
-def direction_field(dens, spacing):
+def direction_field(dens: np.ndarray, spacing: float) -> tuple[np.ndarray, np.ndarray]:
     """Unit vectors (H x W x 2) along the tone contours: the structure tensor of the
     smoothed density, rotated 90 degrees. Where the picture is flat the field fades to a
     fixed hatching angle."""
@@ -32,7 +33,8 @@ def direction_field(dens, spacing):
     return np.cos(ang), np.sin(ang)
 
 
-def trace(seeds, fx, fy, dens, step, steps, sign):
+def trace(seeds: Points, fx: np.ndarray, fy: np.ndarray, dens: np.ndarray, step: float,
+          steps: int, sign: float) -> tuple[np.ndarray, np.ndarray]:
     """Follow the field from every seed at once (one direction). Returns (S, steps+1, 2)
     and how many points of each stroke are inside dark picture."""
     H, W = dens.shape
@@ -58,7 +60,7 @@ def trace(seeds, fx, fy, dens, step, steps, sign):
     return P, n_ok
 
 
-def make(inp):
+def make(inp: StyleInputs) -> PathJumps:
     H, W = inp.shape
     spacing = math.sqrt(W * H / inp.n)
     seeds = inp.stipple(max(30, inp.n // STROKE_SHARE))
@@ -74,7 +76,7 @@ def make(inp):
             polys.append((a, False))
     if not polys:
         raise ValueError('No strokes found. Try more detail or a darker picture.')
-    path, joins = _chain(polys, with_joins=True)
+    path, joins = chain_polylines(polys, with_joins=True)
     # a join over more than 3 dot spacings crosses paper that should stay white: a jump
     return path, long_joins(path, joins, spacing, 3.0)
 

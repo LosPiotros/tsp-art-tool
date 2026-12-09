@@ -5,9 +5,10 @@ import math
 
 import numpy as np
 
+from core_types import Points
 import line_styles
 from style_registry import LineStyle, register
-from styles.builtin import _pattern
+from styles.builtin import pattern_maker
 
 F1, F2 = 2.0, 3.0          # the two swings (a 2:3 figure) ...
 PRECESS = 6.0              # ... detuned so the figure turns over this many times while it shrinks
@@ -17,14 +18,14 @@ END_SIZE = 0.06            # the swing dies down to this share of its start size
 COVER = 1.1                # line length = COVER x (picture area / row spacing): crossing lines need more
 
 
-def curve(W, H, length, step):
+def curve(W: float, H: float, length: float, step: float) -> Points:
     """The harmonograph curve inside W x H, about `length` px long, sampled every `step` px.
     The swing shrinks like sqrt(time left), so every ring of the figure gets the same line
     length per area (no dark knot in the middle)."""
     cx, cy = W / 2, H / 2
     R = (min(W, H) / 2 - step) / math.sqrt(2)          # the turned figure reaches sqrt(2) x R
 
-    def points(T, n):
+    def points(T: float, n: int) -> Points:
         t = np.linspace(0, T, n)
         a = np.sqrt(1 - (1 - END_SIZE ** 2) * t / T)
         f2 = F2 + PRECESS * 2 * math.pi / T / 2
@@ -46,7 +47,7 @@ def curve(W, H, length, step):
     return np.c_[np.interp(s, dist, P[:, 0]), np.interp(s, dist, P[:, 1])]
 
 
-def harmonograph_path(dens, n):
+def harmonograph_path(dens: np.ndarray, n: int) -> Points:
     H, W = dens.shape
     spacing = line_styles.LINE_SPACING * math.sqrt(W * H / max(n, 1))
     dark = line_styles.line_darkness(dens, spacing)
@@ -54,10 +55,10 @@ def harmonograph_path(dens, n):
     tang = np.gradient(base, axis=0)
     tang /= np.maximum(np.linalg.norm(tang, axis=1, keepdims=True), 1e-12)
     normals = np.c_[-tang[:, 1], tang[:, 0]]
-    out = line_styles._zigzag(base, normals, dark, spacing)
+    out = line_styles.zigzag_along(base, normals, dark, spacing)
     return np.clip(out, 0, [W, H])
 
 
 register(LineStyle('harmonograph', 'Harmonograph (pendulum curve)', 'pattern',
-                   _pattern(lambda inp: harmonograph_path(inp.dens, inp.n)),
+                   pattern_maker(lambda inp: harmonograph_path(inp.dens, inp.n)),
                    'One slowly turning pendulum curve, zig-zagging where it is dark.', order=24))

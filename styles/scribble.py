@@ -4,14 +4,15 @@ import math
 
 import numpy as np
 
+from core_types import PathJumps, Points
 import line_styles
-from style_registry import LineStyle, register
+from style_registry import LineStyle, StyleInputs, register
 from styles._trochoid import along_runs, loops_along
 
 DOT_SHARE = 6        # one route dot per this many stipples
 
 
-def make(inp):
+def make(inp: StyleInputs) -> PathJumps:
     H, W = inp.shape
     pts = inp.stipple(max(50, inp.n // DOT_SHARE))
     base = pts[inp.tsp(pts, style='flowing')]
@@ -19,7 +20,7 @@ def make(inp):
     dark = line_styles.line_darkness(inp.dens, spacing)
     dark = dark / max(float(dark.max()), 1e-9)
 
-    def run(poly):
+    def run(poly: Points) -> Points:
         return loops_along(poly, dark,
                            radius=lambda d: 1.3 * spacing * np.clip(d * 1.2, 0, 1),
                            wavelength=lambda d: spacing * (0.9 + 3.0 * (1 - d)),

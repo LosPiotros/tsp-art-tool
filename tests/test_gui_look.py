@@ -8,7 +8,7 @@ tk = pytest.importorskip('tkinter')
 from PIL import Image  # noqa: E402
 
 from conftest import make_photo  # noqa: E402
-from test_gui_flow import app, pump  # noqa: E402,F401  (app is a fixture)
+from conftest import pump  # noqa: E402  (the app fixture is in conftest)
 
 
 def _open(app, tmp_path):

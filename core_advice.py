@@ -9,6 +9,8 @@ The rules use a small copy of the prepared picture (as the drawing will see it):
   much fine texture (fur, grass, foliage)  -> Flow-field, Flowing, Scribble
   anything else                            -> Flowing, Circles, Tree
 """
+from typing import Any, Sequence
+
 import numpy as np
 
 SIDE = 256                  # analysed size (long side, px)
@@ -42,7 +44,7 @@ RULES = {
 }
 
 
-def measure(gray):
+def measure(gray: np.ndarray) -> dict[str, float]:
     """Numbers the rules use, from a PIL 'L' image: grey spread, mid-grey share, edge share."""
     im = gray.copy()
     im.thumbnail((SIDE, SIDE))
@@ -51,7 +53,7 @@ def measure(gray):
     return {'std': float(a.std()), 'mid': float(((a > 60) & (a < 195)).mean()), 'edges': float(edges.mean())}
 
 
-def on_white(gray):
+def on_white(gray: np.ndarray) -> bool:
     """True when the picture's edge is white paper all round but the picture is not empty:
     a subject on its own, e.g. after a cut-out."""
     im = gray.copy()
@@ -62,7 +64,7 @@ def on_white(gray):
     return (frame >= WHITE).mean() >= WHITE_FRAME and (a >= WHITE).mean() < 0.85
 
 
-def kind(gray, faces=()):
+def kind(gray: np.ndarray, faces: Sequence[Any] = ()) -> str:
     """'subject', 'portrait', 'graphic', 'soft', 'texture' or 'general'."""
     if on_white(gray):
         return 'subject'
@@ -78,6 +80,6 @@ def kind(gray, faces=()):
     return 'general'
 
 
-def recommend(gray, faces=()):
+def recommend(gray: np.ndarray, faces: Sequence[Any] = ()) -> list[dict[str, str]]:
     """The three styles that suit this picture best, best first, each with a short reason."""
     return [{'key': k, 'reason': r} for k, r in RULES[kind(gray, faces)]]

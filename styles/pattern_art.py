@@ -3,15 +3,17 @@ dragon curve and Koch snowflake, each one continuous line filling the drawing ar
 Use them with "Blank page" (top bar) for cards and test pieces. Stipples sets how
 intricate the pattern is."""
 import math
+from typing import Callable
 
 import numpy as np
 
-from style_registry import LineStyle, register
+from core_types import PathJumps, Points
+from style_registry import LineStyle, MakeFn, StyleInputs, register
 
 FILL = 0.96          # the pattern fills this share of the picture's shorter side
 
 
-def fit(P, W, H):
+def fit(P: Points, W: float, H: float) -> Points:
     """Scale and centre points to fill W x H (keeping their shape)."""
     lo, hi = P.min(0), P.max(0)
     size = np.maximum(hi - lo, 1e-9)
@@ -19,12 +21,12 @@ def fit(P, W, H):
     return (P - (lo + hi) / 2) * k + [W / 2, H / 2]
 
 
-def level(n, lo, hi, per=4.0):
+def level(n: int, lo: int, hi: int, per: float = 4.0) -> int:
     """An integer complexity from the detail n (about log4 of it), within lo..hi."""
     return int(min(hi, max(lo, round(math.log(max(n, 1)) / math.log(per)) - 2)))
 
 
-def spirograph(n):
+def spirograph(n: int) -> Points:
     """Hypotrochoid (the toy's loops): `petals` loops, closing after k turns of the ring."""
     petals = int(min(72, max(7, round(math.sqrt(n) / 8))))
     k = max(2, petals // 3)
@@ -37,7 +39,7 @@ def spirograph(n):
                  (R - r) * np.sin(t) - d * np.sin((R - r) / r * t)]
 
 
-def rose(n):
+def rose(n: int) -> Points:
     """Rose curve r = cos(p/q theta): many overlapping petals."""
     p = int(min(41, max(5, round(math.sqrt(n) / 12))))
     q = 7 if p % 7 else 9
@@ -47,7 +49,7 @@ def rose(n):
     return np.c_[r * np.cos(th), r * np.sin(th)]
 
 
-def dragon(n):
+def dragon(n: int) -> Points:
     """Heighway dragon curve, rounded corners left out (straight moves)."""
     order = level(n, 8, 16, per=2.0) + 1
     turns = []
@@ -58,7 +60,7 @@ def dragon(n):
     return np.r_[[[0.0, 0.0]], np.cumsum(steps, axis=0)]
 
 
-def koch(n):
+def koch(n: int) -> Points:
     """Koch snowflake (closed)."""
     order = level(n, 2, 7)
     P = np.array([[0, 0], [1, 0], [0.5, -math.sqrt(3) / 2], [0, 0]], float)
@@ -72,8 +74,8 @@ def koch(n):
     return P
 
 
-def _art(fn):
-    def make(inp):
+def _art(fn: Callable[[int], Points]) -> MakeFn:
+    def make(inp: StyleInputs) -> PathJumps:
         H, W = inp.shape
         return np.clip(fit(fn(inp.n), W, H), 0, [W, H]), None
     return make

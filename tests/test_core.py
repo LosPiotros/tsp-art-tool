@@ -8,6 +8,7 @@ import pytest
 from PIL import Image
 
 import tsp_core as core
+from machine import MachineConfig
 from conftest import make_face, make_photo
 
 G1 = re.compile(r'^G1 X-?\d+\.\d{2} Y-?\d+\.\d{2}$')
@@ -57,7 +58,8 @@ def test_paper_to_work_matches_old_vpype_translate():
 
 
 def test_work_to_machine():
-    M = core.work_to_machine(np.array([[0.0, 0.0], [-262.5, -80.0]]), {**core.DEFAULTS, 'm29': 160.0})
+    M = MachineConfig.from_settings({**core.DEFAULTS, 'm29': 160.0}).work_to_machine(
+        np.array([[0.0, 0.0], [-262.5, -80.0]]))
     assert M.tolist() == [[322.5, 160.0], [60.0, 80.0]]
 
 
@@ -245,10 +247,10 @@ def test_density_white_gets_no_dots_and_dark_limit():
 def test_endpoint_bottom_and_home():
     pts = np.array([[0.0, 0.0], [50.0, 100.0], [100.0, 0.0], [50.0, 10.0]])
     s = dict(core.DEFAULTS)
-    assert core._endpoint(pts, 'bottom', 100, 100, s) == 1
-    assert core._endpoint(pts, 'auto', 100, 100, s) is None
+    assert core.endpoint_index(pts, 'bottom', 100, 100, s) == 1
+    assert core.endpoint_index(pts, 'auto', 100, 100, s) is None
     # home is at paper (105, 37) on A4 -> image px for a 100x100 image scaled 2.1, offset 43.5
-    i = core._endpoint(pts, 'home', 100, 100, s)
+    i = core.endpoint_index(pts, 'home', 100, 100, s)
     assert i == 0 or i == 2 or i == 3
     assert i == 3          # (50,10) px -> paper (105, 64.5), the closest to (105, 37)
 
@@ -399,12 +401,12 @@ def test_gcode_is_written_atomically(tmp_path, monkeypatch):
 
     def broken_replace(a, b):
         raise OSError('share dropped')
-    monkeypatch.setattr(core.os, 'replace', broken_replace)
+    monkeypatch.setattr(os, 'replace', broken_replace)
     with pytest.raises(OSError):
         core.write_text_atomic(str(target), 'G21\nG90\n')
     assert target.read_text() == 'old good file\n'      # untouched, not truncated
     assert os.listdir(tmp_path) == ['a.gcode']           # no .part left behind
-    monkeypatch.setattr(core.os, 'replace', real_replace)
+    monkeypatch.setattr(os, 'replace', real_replace)
     core.write_text_atomic(str(target), 'G21\nż\n')
     assert target.read_text(encoding='utf-8') == 'G21\nż\n'
 
@@ -678,6 +680,6 @@ def test_chain_visits_every_curve_once():
     polys = [(np.array([[0.0, 0.0], [1.0, 0.0]]), False),
              (np.array([[10.0, 0.0], [11.0, 0.0]]), False),
              (np.array([[2.0, 0.0], [3.0, 1.0], [2.0, 2.0]]), True)]
-    P = line_styles._chain(polys)
+    P = line_styles.chain_polylines(polys)
     assert len(P) == 2 + 2 + 4
     assert P[2].tolist() == [2.0, 0.0]                       # nearest next: the closed loop

@@ -14,13 +14,10 @@ import math
 
 import numpy as np
 
-from style_registry import LineStyle, register
-from styles.outline_fill import EDGE_STEP, edge_polys, resample
-
-try:
-    import cv2
-except ImportError:
-    cv2 = None
+from core_types import PathJumps, Points, Polyline
+from opencv_support import require_cv2
+from style_registry import LineStyle, StyleInputs, register
+from styles.outline_fill import EDGE_STEP, edge_polys, resample_polys
 
 SILHOUETTE_FILL = 0.85     # share of the dots for the fill inside the outline
 MIN_PART = 0.01            # parts of the subject smaller than this share of the picture are left out
@@ -28,11 +25,10 @@ STRONG_FILL = 0.55         # Strong outline: share of dots for the fill (the res
 STRONG_STEP = 0.25         # Strong outline: points along an edge, this many dot spacings apart
 
 
-def silhouette_polys(dens, spacing):
+def silhouette_polys(dens: np.ndarray, spacing: float) -> list[Polyline]:
     """The outline of the subject: closed polylines round the parts of the picture that get
     dots, smoothed to the dot spacing. [] when the subject fills the whole picture."""
-    if cv2 is None:
-        raise ValueError('Silhouette + fill needs opencv-python (pip install opencv-python).')
+    cv2 = require_cv2('Silhouette + fill')
     H, W = dens.shape
     soft = cv2.GaussianBlur((dens > 0.02).astype(np.float32), (0, 0), max(1.0, spacing / 2))
     mask = (soft > 0.5).astype(np.uint8)
@@ -50,11 +46,11 @@ def silhouette_polys(dens, spacing):
     return polys
 
 
-def _clip(pts, W, H):
+def _clip(pts: Points, W: float, H: float) -> Points:
     return np.clip(pts, 0, [W - 1e-6, H - 1e-6])
 
 
-def make_silhouette(inp):
+def make_silhouette(inp: StyleInputs) -> PathJumps:
     H, W = inp.shape
     spacing = math.sqrt(W * H / max(inp.n, 1))
     polys = silhouette_polys(inp.dens, spacing)
@@ -62,19 +58,19 @@ def make_silhouette(inp):
         polys = edge_polys(inp.gray_px(), spacing)
     dots = inp.stipple(max(100, int(inp.n * SILHOUETTE_FILL)))
     inp.check_cancel()
-    pts = np.r_[dots, _clip(resample(polys, EDGE_STEP * spacing), W, H)]
+    pts = np.r_[dots, _clip(resample_polys(polys, EDGE_STEP * spacing), W, H)]
     path = pts[inp.tsp(pts, style='flowing')]
     return path, inp.jump_mask(path)
 
 
-def make_strong(inp):
+def make_strong(inp: StyleInputs) -> PathJumps:
     H, W = inp.shape
     spacing = math.sqrt(W * H / max(inp.n, 1))
     dots = inp.stipple(max(100, int(inp.n * STRONG_FILL)))
     inp.check_cancel()
     gray = inp.gray_px()
     polys = edge_polys(gray, spacing) + edge_polys(gray, spacing * 0.5)   # outline and features
-    pts = np.r_[dots, _clip(resample(polys, STRONG_STEP * spacing), W, H)]
+    pts = np.r_[dots, _clip(resample_polys(polys, STRONG_STEP * spacing), W, H)]
     path = pts[inp.tsp(pts, style='flowing')]
     return path, inp.jump_mask(path)
 

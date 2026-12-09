@@ -15,17 +15,20 @@ The zig-zag: each half wave is one straight move, so the line stays short in G-c
 Its height grows with the darkness up to half the row spacing (rows just touch), and the
 wavelength shrinks so the line gets 1 + MAX_EXTRA times longer in the darkest areas.
 "Smooth curves" in the Drawing tab turns the zig-zag into a wave.
+
+Building blocks for style plugins (styles/*.py) are public too: line_darkness,
+sample_darkness, zigzag_along, loops_around, chain_polylines, long_joins, skip_white.
+Names that start with an underscore are internal to this module.
 """
 import math
+from typing import Sequence, Union
 
 import numpy as np
 from scipy.ndimage import gaussian_filter, map_coordinates
 from scipy.spatial import QhullError, Voronoi, cKDTree
 
-try:
-    import cv2
-except ImportError:
-    cv2 = None
+from core_types import JumpMask, Loops, PathJumps, Points, Polyline
+from opencv_support import require_cv2
 
 MAX_EXTRA = 5.0            # the darkest areas get a line this many times longer (plus 1)
 MIN_WAVE = 0.3             # shortest wavelength, as a fraction of the row spacing
@@ -36,24 +39,24 @@ LINE_SPACING = 1.6         # spiral / squiggle: row spacing = this x the spacing
 CIRCLE_SHARE = 4           # circles / cells: one loop per this many stipples
 
 
-def line_darkness(dens, spacing):
+def line_darkness(dens: np.ndarray, spacing: float) -> np.ndarray:
     """Target line darkness 0..1 from a dot density map. Line length per area grows with the
     square root of the dot density, so take the square root; blurred over half a row."""
     d = np.sqrt(np.clip(dens, 0, None) / max(float(dens.max()), 1e-12))
     return gaussian_filter(d.astype(np.float32), sigma=max(0.5, spacing / 2))
 
 
-def _sample(dark, pts):
+def sample_darkness(dark: np.ndarray, pts: Points) -> np.ndarray:
     """Darkness at pixel points (x, y), bilinear, 0 outside the map."""
     return map_coordinates(dark, [pts[:, 1] - 0.5, pts[:, 0] - 0.5], order=1, mode='constant')
 
 
-def _zigzag(base, normals, dark, spacing):
+def zigzag_along(base: Points, normals: np.ndarray, dark: np.ndarray, spacing: float) -> Points:
     """Zig-zag along a densely sampled base line. base: (N, 2) pixel points about spacing/20
     apart; normals: unit vectors across the line. Returns the zig-zag points."""
     seg = np.linalg.norm(np.diff(base, axis=0), axis=1)
     dist = np.r_[0.0, np.cumsum(seg)]
-    d = _sample(dark, base)
+    d = sample_darkness(dark, base)
     amp = 0.5 * spacing * np.clip(d * 1.5, 0, 1)
     g = 1.0 + MAX_EXTRA * d                                   # wanted length factor
     with np.errstate(divide='ignore'):
@@ -76,7 +79,7 @@ def _zigzag(base, normals, dark, spacing):
     return np.array(out)
 
 
-def spiral_path(dens, spacing):
+def spiral_path(dens: np.ndarray, spacing: float) -> Points:
     """One spiral from the centre to the largest circle inside the picture."""
     H, W = dens.shape
     dark = line_darkness(dens, spacing)
@@ -90,10 +93,10 @@ def spiral_path(dens, spacing):
     r = spacing * theta / (2 * math.pi)
     base = np.c_[cx + r * np.cos(theta), cy + r * np.sin(theta)]
     normals = np.c_[np.cos(theta), np.sin(theta)]
-    return _zigzag(base, normals, dark, spacing)
+    return zigzag_along(base, normals, dark, spacing)
 
 
-def squiggle_path(dens, spacing):
+def squiggle_path(dens: np.ndarray, spacing: float) -> Points:
     """Rows across the picture, left to right then right to left, joined at the ends."""
     H, W = dens.shape
     dark = line_darkness(dens, spacing)
@@ -106,11 +109,11 @@ def squiggle_path(dens, spacing):
         xs = np.linspace(x0, x1, nx) if k % 2 == 0 else np.linspace(x1, x0, nx)
         base = np.c_[xs, np.full(nx, y)]
         normals = np.tile([0.0, 1.0], (nx, 1))
-        pieces.append(_zigzag(base, normals, dark, H / rows))
+        pieces.append(zigzag_along(base, normals, dark, H / rows))
     return np.concatenate(pieces)
 
 
-def _loops(P, shapes):
+def loops_around(P: Points, shapes: list[np.ndarray]) -> Loops:
     """Join closed shapes (one per dot of the TSP path P, as arrays of corner points round the
     dot) into one line: each loop starts and ends at its corner nearest the previous point.
     Returns (line points, index in the line where each loop starts)."""
@@ -124,7 +127,7 @@ def _loops(P, shapes):
     return np.array(out[1:]), np.array(starts)
 
 
-def circles_path(path_dots, loop_size=LOOP_SIZE):
+def circles_path(path_dots: Points, loop_size: float = LOOP_SIZE) -> Loops:
     """A small loop round each dot, in the order of a TSP path through the dots. Each loop
     starts and ends at the point facing the previous dot, so the line goes in, round, and on.
     Returns (line points, index in the line where each loop starts)."""
@@ -140,10 +143,10 @@ def circles_path(path_dots, loop_size=LOOP_SIZE):
         k = min(16, max(8, int(2 * math.pi * r / 5)))         # a corner every ~5 px
         a = np.linspace(0, 2 * math.pi, k, endpoint=False)
         shapes.append(np.c_[c[0] + r * np.cos(a), c[1] + r * np.sin(a)])
-    return _loops(P, shapes)
+    return loops_around(P, shapes)
 
 
-def cells_path(path_dots, shrink=0.8):
+def cells_path(path_dots: Points, shrink: float = 0.8) -> Loops:
     """The Voronoi cell of each dot, shrunk towards the dot so neighbours do not share edges,
     joined in the order of the TSP path. Cells reaching into the light (or open at the edge)
     are clipped to 1.5 x the usual cell size."""
@@ -169,10 +172,10 @@ def cells_path(path_dots, shrink=0.8):
             a = np.linspace(0, 2 * math.pi, 6, endpoint=False)
             poly = np.c_[np.cos(a), np.sin(a)] * min(cap, shrink * nn[i])
         shapes.append(poly + c)
-    return _loops(P, shapes)
+    return loops_around(P, shapes)
 
 
-def hilbert_path(dens, n, min_cell=2):
+def hilbert_path(dens: np.ndarray, n: int, min_cell: int = 2) -> Points:
     """Hilbert curve through the cells of a quadtree. A cell splits while it would hold
     more than about one of n dots spread by the density, so dark areas get a fine, dense
     curve and light areas a coarse one. Cells sticking out of the picture are pulled onto its
@@ -206,7 +209,7 @@ def hilbert_path(dens, n, min_cell=2):
     return pts[keep]
 
 
-def _hilbert_index(pts, S):
+def _hilbert_index(pts: np.ndarray, S: int) -> np.ndarray:
     """Hilbert-curve index of each point on an S x S grid (S a power of 2)."""
     x = np.clip(pts[:, 0].astype(np.int64), 0, S - 1)
     y = np.clip(pts[:, 1].astype(np.int64), 0, S - 1)
@@ -225,13 +228,13 @@ def _hilbert_index(pts, S):
     return d
 
 
-def contour_path(gray_px, dens, n, levels=8, with_jumps=False):
+def contour_path(gray_px: np.ndarray, dens: np.ndarray, n: int, levels: int = 8,
+                 with_jumps: bool = False) -> Union[Points, PathJumps]:
     """Line drawing: the picture's edges (Canny) and contour lines of the tone (like a map),
     each simplified, then chained into one line by always going to the nearest unused end.
     gray_px: the picture as a uint8 array at the size of dens. The number of tone levels in
     use follows how dark each area is, so dark areas get more lines."""
-    if cv2 is None:
-        raise ValueError('The contour style needs opencv-python (pip install opencv-python).')
+    cv2 = require_cv2('The contour style')
     H, W = dens.shape
     spacing = math.sqrt(W * H / max(n, 1))
     blur = cv2.GaussianBlur(gray_px, (0, 0), max(1.0, spacing / 6))
@@ -254,32 +257,33 @@ def contour_path(gray_px, dens, n, levels=8, with_jumps=False):
             polys.append((a, closed))
     if not polys:
         raise ValueError('No edges or tone lines found. Try a picture with more contrast.')
-    path, joins = _chain(polys, with_joins=True)
+    path, joins = chain_polylines(polys, with_joins=True)
     return (path, long_joins(path, joins, spacing)) if with_jumps else path
 
 
-def skip_white(path, dens, spacing):
+def skip_white(path: Points, dens: np.ndarray, spacing: float) -> PathJumps:
     """Drop the parts of a pattern line that run over white background (no dots there, e.g. a
     cut-out), and join what is left nearest-end first, so the pen does not trace the pattern
     round empty paper. Returns (path, jumps); the path is unchanged when nothing is white."""
     blur = gaussian_filter((dens > 0).astype(np.float32), sigma=max(1.0, spacing / 2))
-    ink = _sample(blur, path) > 0.02
+    ink = sample_darkness(blur, path) > 0.02
     if ink.all() or not ink.any():
         return path, None
     cuts = np.flatnonzero(np.diff(ink.astype(np.int8))) + 1
     runs = [r for r, keep in zip(np.split(path, cuts), np.split(ink, cuts)) if keep[0] and len(r) >= 2]
     if not runs:
         return path, None
-    out, joins = _chain([(r, False) for r in runs], with_joins=True)
+    out, joins = chain_polylines([(r, False) for r in runs], with_joins=True)
     return out, long_joins(out, joins, spacing, 3.0)
 
 
-def long_joins(path, joins, spacing, factor=2.0):
+def long_joins(path: Points, joins: JumpMask, spacing: float, factor: float = 2.0) -> JumpMask:
     """Jump flags: the joins between polylines that are longer than factor x spacing."""
     return joins & (np.linalg.norm(np.diff(path, axis=0), axis=1) > factor * spacing)
 
 
-def _chain(polys, improve=True, with_joins=False):
+def chain_polylines(polys: Sequence[Polyline], improve: bool = True,
+                    with_joins: bool = False) -> Union[Points, PathJumps]:
     """One line through all polylines: from the current point go to the nearest end of an
     unused open polyline (entering from that end) or the nearest corner of an unused closed
     one (going round from there). improve=True then shortens the joins with 2-opt.
@@ -332,7 +336,7 @@ def _chain(polys, improve=True, with_joins=False):
     return out, joins
 
 
-def join_length(polys, seq):
+def join_length(polys: Sequence[Polyline], seq: Sequence[tuple[int, int]]) -> float:
     """Total length of the moves between the polylines, in this order."""
     total, prev = 0.0, None
     for i, j in seq:
@@ -344,7 +348,8 @@ def join_length(polys, seq):
     return total
 
 
-def _two_opt_chain(polys, seq, seconds=3.0, near=8):
+def _two_opt_chain(polys: Sequence[Polyline], seq: list[tuple[int, int]], seconds: float = 3.0,
+                   near: int = 8) -> list[tuple[int, int]]:
     """2-opt on the order of the polylines: reverse a run of them (each one then drawn the other
     way) when that makes the two joins at its ends shorter. Candidates come from the nearest
     polyline ends, so it stays fast for thousands of polylines. Closed loops keep their entry
@@ -365,10 +370,10 @@ def _two_opt_chain(polys, seq, seconds=3.0, near=8):
             ends[i] = (a[0], a[-1])
     flip = {i: (not polys[i][1] and j != 0) for i, j in seq}
 
-    def A(i):
+    def entry_of(i: int) -> np.ndarray:
         return ends[i][1] if flip[i] else ends[i][0]
 
-    def B(i):
+    def exit_of(i: int) -> np.ndarray:
         return ends[i][0] if flip[i] else ends[i][1]
 
     keys = list(ends)
@@ -381,8 +386,8 @@ def _two_opt_chain(polys, seq, seconds=3.0, near=8):
     while improved and time.time() < deadline:
         improved = False
         for p in range(1, n):
-            prev_exit = B(item[p - 1])
-            first_in = A(item[p])
+            prev_exit = exit_of(item[p - 1])
+            first_in = entry_of(item[p])
             base = d(prev_exit - first_in)
             if base == 0:
                 continue
@@ -391,11 +396,11 @@ def _two_opt_chain(polys, seq, seconds=3.0, near=8):
                 q = pos[who[h]]
                 if q <= p:
                     continue
-                last_out = B(item[q])
+                last_out = exit_of(item[q])
                 old = base
                 new = d(prev_exit - last_out)
                 if q + 1 < n:
-                    nxt = A(item[q + 1])
+                    nxt = entry_of(item[q + 1])
                     old += d(last_out - nxt)
                     new += d(first_in - nxt)
                 if new < old - 1e-9:
