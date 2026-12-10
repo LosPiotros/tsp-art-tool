@@ -14,9 +14,9 @@ import math
 
 import numpy as np
 
-from core_types import PathJumps, Points, Polyline
-from opencv_support import require_cv2
-from style_registry import LineStyle, StyleInputs, register
+from engine.types import PathJumps, Points, Polyline
+from engine.opencv_support import require_cv2
+from engine.style_registry import LineStyle, StyleInputs, register
 from styles.outline_fill import EDGE_STEP, edge_polys, resample_polys
 
 SILHOUETTE_FILL = 0.85     # share of the dots for the fill inside the outline

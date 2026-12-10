@@ -11,7 +11,7 @@ from typing import Any, Optional
 
 import numpy as np
 
-from core_types import Box, Points
+from engine.types import Box, Points
 
 LABELS = {'No border': 'off', 'Plain frame': 'plain', 'Double frame': 'double',
           'Wavy frame': 'wavy', 'Meander (Greek key)': 'meander'}

@@ -7,8 +7,8 @@ from typing import Callable
 
 import numpy as np
 
-from core_types import PathJumps, Points
-from style_registry import LineStyle, MakeFn, StyleInputs, register
+from engine.types import PathJumps, Points
+from engine.style_registry import LineStyle, MakeFn, StyleInputs, register
 
 FILL = 0.96          # the pattern fills this share of the picture's shorter side
 

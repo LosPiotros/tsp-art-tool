@@ -1,9 +1,9 @@
 """History (undo/redo) and project files - no window needed."""
 import numpy as np
 
-import project_file
+from engine import project_file
 import tsp_core as core
-from history import History, Ref
+from gui.history import History, Ref
 
 
 def test_history_undo_redo():

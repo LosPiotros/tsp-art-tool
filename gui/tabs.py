@@ -1,4 +1,4 @@
-"""gui_tabs.py - part of the TSP art window (tsp_gui.App): The settings tabs (picture, drawing, paper and board, output) and the plotter settings.
+"""gui/tabs.py - part of the TSP art window (tsp_gui.App): The settings tabs (picture, drawing, paper and board, output) and the plotter settings.
 
 Module-level names of tsp_gui (settings files, labels, dialogs, constants) are used as
 G.<name>: G is the running tsp_gui module, set by tsp_gui when it imports this file, so
@@ -8,11 +8,11 @@ import threading
 import tkinter as tk
 from tkinter import filedialog, ttk
 from PIL import Image, ImageTk
-import cncjs
-import tips
+from engine import cncjs
+from gui import tips
 import tsp_core as core
-from i18n import T
-from machine import GRBL_KEYS, MachineConfig, grbl_differences
+from gui.translate import T
+from engine.machine import GRBL_KEYS, MachineConfig, grbl_differences
 
 G = None
 
@@ -211,24 +211,28 @@ class TabsMixin:
             ttk.Entry(f, textvariable=self.v[key], width=26).grid(row=r, column=1, sticky='we')
             ttk.Button(f, text='...', width=3, command=lambda k=key: self._browse_dir(k)).grid(
                 row=r, column=2, padx=2)
-        ttk.Label(f, text='Other files = SVG, preview, prepared picture, settings.\n'
-                          'Empty = next to the picture.', style='Hint.TLabel').grid(
-            row=4, column=0, columnspan=3, sticky='w', pady=(4, 0))
+        ttk.Checkbutton(f, text='Also save the preview pictures (_preview.png)',
+                        variable=self.v['save_preview']).grid(row=5, column=0, columnspan=3, sticky='w')
+        ttk.Checkbutton(f, text='Also save the settings file (_settings.txt)',
+                        variable=self.v['save_settings']).grid(row=6, column=0, columnspan=3, sticky='w')
+        ttk.Label(f, text='Always saved: NAME.gcode and NAME.svg.\nEmpty folder = next to the picture.',
+                  style='Hint.TLabel').grid(
+            row=7, column=0, columnspan=3, sticky='w', pady=(4, 0))
 
         # the plotter: kept apart from the settings above (never in presets, projects, gallery)
         cfg = cncjs.load_config()
         self.pl_vars = {k: tk.StringVar(value=cfg[k]) for k in ('share', 'url', 'secret')}
-        self._section(f, 5, 'Plotter')
+        self._section(f, 8, 'Plotter')
         for r, (lab, key, show) in enumerate((('Plotter folder', 'share', ''), ('CNCjs address', 'url', ''),
-                                              ('CNCjs secret', 'secret', '•')), 6):
+                                              ('CNCjs secret', 'secret', '•')), 9):
             ttk.Label(f, text=lab).grid(row=r, column=0, sticky='w', pady=2)
             ttk.Entry(f, textvariable=self.pl_vars[key], width=26, show=show).grid(row=r, column=1, sticky='we')
         ttk.Label(f, text=T('Secret = the "secret" line of ~/.cncrc on the Pi. Saved in {file} in your '
                             'home folder, used only to read the plotter\'s state. Nothing is sent to the '
                             'Uno.').format(file=os.path.basename(cncjs.CONFIG)),
-                  style='Hint.TLabel', wraplength=360, justify='left').grid(row=9, column=0, columnspan=3, sticky='w')
+                  style='Hint.TLabel', wraplength=360, justify='left').grid(row=12, column=0, columnspan=3, sticky='w')
         row = ttk.Frame(f)
-        row.grid(row=10, column=0, columnspan=3, sticky='w', pady=(4, 0))
+        row.grid(row=13, column=0, columnspan=3, sticky='w', pady=(4, 0))
         ttk.Button(row, text='Save', command=self._save_plotter).pack(side='left')
         self.send_btn = ttk.Button(row, text='Send to plotter...', command=self._send_to_plotter,
                                    state='disabled')
@@ -236,9 +240,9 @@ class TabsMixin:
         ttk.Button(row, text='Check GRBL $$', command=self._check_grbl).pack(side='left')
         self.follow_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(f, text='Follow the plotter in the Simulator view', variable=self.follow_var,
-                        command=self._follow_toggled).grid(row=11, column=0, columnspan=3, sticky='w', pady=(4, 0))
+                        command=self._follow_toggled).grid(row=14, column=0, columnspan=3, sticky='w', pady=(4, 0))
         self.plot_lbl = ttk.Label(f, text='', style='Hint.TLabel', wraplength=360, justify='left')
-        self.plot_lbl.grid(row=12, column=0, columnspan=3, sticky='w')
+        self.plot_lbl.grid(row=15, column=0, columnspan=3, sticky='w')
         self._follow_after = None
 
     # ------------------------------------------------------------------ the plotter (31, 32, 57)
@@ -274,8 +278,10 @@ class TabsMixin:
         win.title('Send to plotter')
         win.transient(self)
         thumb = r['files'].get('preview')
+        if thumb is None:       # no preview file written: the picture in memory
+            thumb = r['colour_preview'] if r.get('colour_preview') is not None else r.get('preview_image')
         try:
-            im = Image.open(thumb).convert('RGB')
+            im = (thumb if isinstance(thumb, Image.Image) else Image.open(thumb)).convert('RGB')
             im.thumbnail((320, 320))
             self._imgs['send'] = ImageTk.PhotoImage(im)
             ttk.Label(win, image=self._imgs['send']).pack(padx=10, pady=(10, 4))

@@ -9,7 +9,7 @@ a = Analysis(
     ['tsp_gui.py'],
     pathex=[],
     binaries=[],
-    datas=[('models', 'models')],
+    datas=[('engine/models', 'engine/models')],
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},

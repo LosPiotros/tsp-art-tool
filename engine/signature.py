@@ -10,8 +10,8 @@ from typing import Optional
 
 import numpy as np
 
-import hershey_data
-from core_types import Box, Points
+from engine import hershey_data
+from engine.types import Box, Points
 
 HERSHEY_ZERO = ord('R')         # .jhf files write coordinates as letters, 'R' = 0
 SPLICE_SAMPLES = 200            # splice: look for the join at about this many points of S

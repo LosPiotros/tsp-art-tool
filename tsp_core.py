@@ -18,35 +18,35 @@ import time
 # this module gathers the names the desktop window, the command line and the tests use, so
 # `import tsp_core as core` gives one stable namespace. New code inside the engine imports
 # from the core_* module that owns a name; private helpers (_name) are not re-exported.
-from core_defaults import (
+from engine.defaults import (
     COARSE_MIN_SIDE, Cancelled, DEFAULTS, DETAIL_FACTORS, DRAFT_GENERATIONS,
     DRAFT_MAX_DOTS, DRAFT_MIN_DOTS, DRAFT_RES, ENDPOINTS, FACE_BOOST, FEED_STEP, JUMP_FACTOR,
     NO_SECOND_STYLE, PAPERS, PREP_DEFAULTS, QUICK_GENERATIONS, QUICK_MAX_DOTS, QUICK_MIN_DOTS,
     QUICK_RES, REF_AREA, REF_PEN, REF_STIPPLES, SMOOTH_LABELS, STIPPLE_STAGES, STYLE_TABLES,
     TONE_LABELS, TSP_STYLES, noop, rembg_available,
 )
-from core_paper import (
+from engine.paper import (
     apply_profile, border_box, check_area, drawing_margin, endpoint_index, fit_params,
     orient_line, paper_size, paper_to_work, suggest_stipples,
 )
-from core_image import (
+from engine.image import (
     FACE_CROP_EYE, FACE_CROP_HEIGHT, FACE_MODEL, REGION_KIND, REGION_MIN_SHARE, SHARPEN_MAX,
     SHARPEN_SIGMA, SUBJECT_PAD, apply_detail, auto_crop, blank_page, compute_mask,
     compute_mask_ai, drawing_aspect, face_detector_status, find_faces, join_lines,
     levels_sharpen, load_photo, mask_box, mask_image, next_rotation, orient, prepare,
     prepare_detail, prepare_region, prepare_rgb, shrink, split_region,
 )
-from core_stipple import density, density_view, ink_level, mm_per_px_at, stipple
-from core_route import (
+from engine.stipple import density, density_view, ink_level, mm_per_px_at, stipple
+from engine.route import (
     greedy_order, hilbert_order, jump_mask, plot_minutes, plot_times, smooth_line, tsp_path,
 )
-from core_export import (
+from engine.export import (
     TUNE_BLUR_MM, TUNE_CUTOFF, TUNE_GAMMA, TUNE_PX_PER_MM, VARIANT_KINDS, auto_tune,
     check_settings, compute, gcode_line_numbers, gcode_lines, mark_jumps, output_dirs,
     parse_number, picture_on_paper, place, point_feeds, point_tone, quick_image, render,
     render_true, style_inputs, tune_score, variants, write_svg, write_text_atomic,
 )
-from core_layers import (
+from engine.layers import (
     compute_layers, default_name, export, export_layers, layer_name, mix_render,
     quick_colour_image,
 )
@@ -57,10 +57,10 @@ __all__ = [name for name in dir() if not name.startswith('_')
 
 def __getattr__(name):
     """LINE_STYLES, LINE_STYLE_LABELS, ...: read from the style plugins when asked for, so the
-    lists always match the registered styles (see core_defaults.STYLE_TABLES)."""
+    lists always match the registered styles (see defaults.STYLE_TABLES)."""
     if name in STYLE_TABLES:
-        import core_defaults
-        return getattr(core_defaults, name)
+        from engine import defaults
+        return getattr(defaults, name)
     raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
 
 

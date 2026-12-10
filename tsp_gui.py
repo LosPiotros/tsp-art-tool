@@ -17,12 +17,6 @@ import threading
 import time
 import tkinter as tk
 import traceback
-import gui_tabs
-import gui_picture
-import gui_render
-import gui_library
-import gui_look
-import gui_styles
 from concurrent.futures import ThreadPoolExecutor
 from tkinter import filedialog, ttk
 from tkinter import messagebox as _messagebox
@@ -30,19 +24,19 @@ from tkinter import simpledialog as _simpledialog
 
 from PIL import Image, ImageTk
 
-import borders
-import cncjs
-import gallery
-import i18n
-import plot_sim
-import project_file
-import tips
+from engine import borders
+from engine import cncjs
+from gui import gallery
+from gui import translate
+from gui import plot_sim
+from engine import project_file
+from gui import tips
 import tsp_core as core
-import ui_prefs
-import win_drop
-from history import History, Ref, describe_change
-from i18n import T
-from machine import GRBL_KEYS, MachineConfig, grbl_differences
+from gui import ui_prefs
+from gui import win_drop
+from gui.history import History, Ref, describe_change
+from gui.translate import T
+from engine.machine import GRBL_KEYS, MachineConfig, grbl_differences
 
 HOME = os.path.expanduser('~')
 CONFIG = os.path.join(HOME, '.tsp_gui_settings.json')
@@ -61,8 +55,8 @@ BASE_LABELLED = {'start_at': core.ENDPOINTS, 'end_at': core.ENDPOINTS, 'line_sty
             'signature_at': {'Bottom right': 'right', 'Bottom left': 'left'}}
 LABELLED = dict(BASE_LABELLED)   # the labels in the window's language (set when the window opens)
 # dialogs with their title and message in the window's language
-messagebox = i18n.Dialogs(_messagebox)
-simpledialog = i18n.Dialogs(_simpledialog)
+messagebox = translate.Dialogs(_messagebox)
+simpledialog = translate.Dialogs(_simpledialog)
 TONE_KEYS = ('soft', 'brightness', 'contrast', 'sharpen', 'black', 'white')  # picture tone sliders
 # settings that move the line on the board: a result needs Re-export after a change
 PLACEMENT_KEYS = ('paper', 'orientation', 'custom_w', 'custom_h', 'margin', 'paper_center_x',
@@ -129,14 +123,14 @@ except Exception:
 
 # The window is split over these modules (one mixin class each); they read this module's
 # names through G at call time.
-from gui_tabs import TabsMixin  # noqa: E402
-from gui_picture import PictureMixin  # noqa: E402
-from gui_render import DrawingMixin  # noqa: E402
-from gui_library import LibraryMixin  # noqa: E402
-from gui_look import LookMixin  # noqa: E402
-from gui_styles import StylePickerMixin  # noqa: E402
-for _part in (gui_tabs, gui_picture, gui_render, gui_library, gui_look, gui_styles):
-    _part.G = sys.modules[__name__]
+from gui.tabs import TabsMixin  # noqa: E402
+from gui.picture import PictureMixin  # noqa: E402
+from gui.render import DrawingMixin  # noqa: E402
+from gui.library import LibraryMixin  # noqa: E402
+from gui.look import LookMixin  # noqa: E402
+from gui.style_picker import StylePickerMixin  # noqa: E402
+for _mixin in (TabsMixin, PictureMixin, DrawingMixin, LibraryMixin, LookMixin, StylePickerMixin):
+    sys.modules[_mixin.__module__].G = sys.modules[__name__]
 
 
 def nice_time(sec):
@@ -321,9 +315,9 @@ class App(TabsMixin, PictureMixin, DrawingMixin, LibraryMixin, LookMixin, StyleP
         super().__init__()
         self.title(TITLE)
         self.ui = ui_prefs.load()        # recent files, theme, language, window size, folds
-        i18n.set_language(self.ui.get('language', 'en'))          # Polish interface (idea 13)
+        translate.set_language(self.ui.get('language', 'en'))          # Polish interface (idea 13)
         global LABELLED
-        LABELLED = {k: i18n.labelled(table) for k, table in BASE_LABELLED.items()}
+        LABELLED = {k: translate.labelled(table) for k, table in BASE_LABELLED.items()}
         self.title(TITLE)
         self.geometry(window_geometry(self.ui.get('geometry', ''), self.winfo_screenwidth(),
                                       self.winfo_screenheight()))
@@ -388,10 +382,10 @@ class App(TabsMixin, PictureMixin, DrawingMixin, LibraryMixin, LookMixin, StyleP
         for seq in ('<Control-y>', '<Control-Y>', '<Control-Shift-Z>', '<Control-Shift-z>'):
             self.bind_all(seq, lambda e: self._redo())
         self._bind_keys()
-        i18n.translate_tree(self)
+        translate.translate_tree(self)
         for w in (self.status, self.safe_lbl, self.plot_lbl, self.suggest_lbl, self.eta, self.var_lbl,
                   self.tool_lbl, self.sim.play_btn, self.sim.label):
-            i18n.translating(w)
+            translate.translating(w)
         var_keys = {str(var): k for k, var in list(self.v.items()) + list(self.pv.items())}
         tips.attach_all(self, var_keys, translate=T, tool_var=self.tool)
         self._apply_theme(self.ui.get('theme') == 'dark')
@@ -483,7 +477,7 @@ class App(TabsMixin, PictureMixin, DrawingMixin, LibraryMixin, LookMixin, StyleP
         self._tab_history(tabs)
         self._tab_gallery(tabs)
         tabs.bind('<<NotebookTabChanged>>', lambda e: self._seen_tabs.add(tabs.select()), add='+')
-        i18n.translate_tree(left)        # (Polish texts are longer: translate before measuring)
+        translate.translate_tree(left)        # (Polish texts are longer: translate before measuring)
         # the panel is as wide as the widest settings tab needs (fonts and Windows scaling differ)
         self.update_idletasks()
         outers = {str(f.outer) for f, _ in self._forms}
@@ -630,8 +624,8 @@ class App(TabsMixin, PictureMixin, DrawingMixin, LibraryMixin, LookMixin, StyleP
                            command=lambda: self._apply_theme(self.dark_var.get(), save=True))
         vm.add_command(label='Reset the panel width', command=self._reset_layout)
         lm = tk.Menu(vm, tearoff=False)
-        self.lang_var = tk.StringVar(value=i18n.LANG)
-        for code, name in i18n.LANGUAGES.items():
+        self.lang_var = tk.StringVar(value=translate.LANG)
+        for code, name in translate.LANGUAGES.items():
             lm.add_radiobutton(label=name, value=code, variable=self.lang_var,
                                command=lambda: self._set_language(self.lang_var.get()))
         vm.add_cascade(label='Language', menu=lm)

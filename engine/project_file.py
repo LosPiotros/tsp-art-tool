@@ -14,7 +14,7 @@ from typing import Any, Optional
 
 import numpy as np
 
-from core_types import Computed, PrepSettings
+from engine.types import Computed, PrepSettings
 
 VERSION = 1
 EXT = '.tspart'

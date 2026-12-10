@@ -27,8 +27,8 @@ import numpy as np
 from scipy.ndimage import gaussian_filter, map_coordinates
 from scipy.spatial import QhullError, Voronoi, cKDTree
 
-from core_types import JumpMask, Loops, PathJumps, Points, Polyline
-from opencv_support import require_cv2
+from engine.types import JumpMask, Loops, PathJumps, Points, Polyline
+from engine.opencv_support import require_cv2
 
 MAX_EXTRA = 5.0            # the darkest areas get a line this many times longer (plus 1)
 MIN_WAVE = 0.3             # shortest wavelength, as a fraction of the row spacing

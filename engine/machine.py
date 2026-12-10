@@ -19,7 +19,7 @@ from typing import Any, Mapping
 
 import numpy as np
 
-from core_types import Points
+from engine.types import Points
 
 # setting key -> GRBL $ number (grbl-polargraph 0.9j)
 GRBL_KEYS = {'m28': 28, 'm29': 29, 'accel': 120, 'jdev': 11}

@@ -1,4 +1,4 @@
-"""core_stipple.py - the dot density map and weighted-Voronoi stippling.
+"""engine/stipple.py - the dot density map and weighted-Voronoi stippling.
 Part of the TSP engine; tsp_core re-exports everything here, so use core.<name> from outside."""
 from typing import Callable, Optional
 
@@ -6,11 +6,11 @@ import numpy as np
 from PIL import Image
 from scipy.spatial import cKDTree
 
-from core_defaults import COARSE_MIN_SIDE, STIPPLE_STAGES, Cancelled, noop
-from core_paper import fit_params
-from core_image import apply_detail
-from core_types import CancelToken, LogFn, Points, ProgressFn, Settings
-from opencv_support import cv2
+from engine.defaults import COARSE_MIN_SIDE, STIPPLE_STAGES, Cancelled, noop
+from engine.paper import fit_params
+from engine.image import apply_detail
+from engine.types import CancelToken, LogFn, Points, ProgressFn, Settings
+from engine.opencv_support import cv2
 
 INK_MAX = 0.995            # ink-aware tone: never ask for more than this ink cover
 INK_SEARCH_STEPS = 40      # bisection steps when looking for the reachable ink cover

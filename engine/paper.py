@@ -1,16 +1,16 @@
-"""core_paper.py - paper size and placement on the board, work/machine coordinates, the firmware
+"""engine/paper.py - paper size and placement on the board, work/machine coordinates, the firmware
 area check, start/end points.
 Part of the TSP engine; tsp_core re-exports everything here, so use core.<name> from outside."""
 from typing import Any, Optional
 
 import numpy as np
 
-import borders
-import machine
-from machine import MachineConfig
+from engine import borders
+from engine import machine
+from engine.machine import MachineConfig
 
-from core_defaults import DEFAULTS, PAPERS, REF_AREA, REF_PEN, REF_STIPPLES
-from core_types import Box, JumpMask, Points, Settings
+from engine.defaults import DEFAULTS, PAPERS, REF_AREA, REF_PEN, REF_STIPPLES
+from engine.types import Box, JumpMask, Points, Settings
 
 SUGGEST_MIN_DOTS, SUGGEST_MAX_DOTS = 3000, 150000   # suggest_stipples stays within these
 SUGGEST_ROUND = 1000                                  # ... and rounds to whole thousands

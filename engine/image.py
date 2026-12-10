@@ -1,4 +1,4 @@
-"""core_image.py - picture preparation: load, orient, cut-out (GrabCut / rembg), levels, faces,
+"""engine/image.py - picture preparation: load, orient, cut-out (GrabCut / rembg), levels, faces,
 auto-crop, second-style region.
 Part of the TSP engine; tsp_core re-exports everything here, so use core.<name> from outside."""
 import os
@@ -8,10 +8,10 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageOps
 from scipy.ndimage import gaussian_filter
 
-from core_defaults import DEFAULTS, DETAIL_FACTORS, FACE_BOOST, PREP_DEFAULTS
-from core_paper import drawing_margin, paper_size
-from core_types import Box, JumpMask, Points, PrepSettings, Settings, Stroke
-from opencv_support import cv2, require_cv2
+from engine.defaults import DEFAULTS, DETAIL_FACTORS, FACE_BOOST, PREP_DEFAULTS
+from engine.paper import drawing_margin, paper_size
+from engine.types import Box, JumpMask, Points, PrepSettings, Settings, Stroke
+from engine.opencv_support import cv2, require_cv2
 
 SPECK_SHARE = 0.003        # cut-out tidy: drop kept bits under this share of the picture
 HOLE_SHARE = 0.002         # ... and fill holes under this share that do not touch the edge
@@ -199,12 +199,12 @@ def face_detector_status() -> str:
     if cv2 is None:
         return 'Face-aware detail needs opencv-python.'
     return ('Face-aware detail needs the face model file ' + os.path.basename(FACE_MODEL)
-            + ' in the models folder (OpenCV 5 has no built-in face finder).')
+            + ' in the engine/models folder (OpenCV 5 has no built-in face finder).')
 
 
 def find_faces(im: Image.Image, max_side: int = 900) -> list[Box]:
     """Faces in an oriented picture, as boxes (x0, y0, x1, y1) in fractions, largest first.
-    OpenCV 4: its built-in Haar face finder. OpenCV 5: the YuNet model in models/.
+    OpenCV 4: its built-in Haar face finder. OpenCV 5: the YuNet model in engine/models/.
     [] when no face is found, and also when there is no detector: callers that need to tell
     the two apart check face_detector_available() (the window shows face_detector_status())."""
     if not face_detector_available():

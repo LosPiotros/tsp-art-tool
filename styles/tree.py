@@ -8,8 +8,8 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import minimum_spanning_tree
 from scipy.spatial import Delaunay, QhullError
 
-from core_types import PathJumps, Points
-from style_registry import LineStyle, StyleInputs, register
+from engine.types import PathJumps, Points
+from engine.style_registry import LineStyle, StyleInputs, register
 
 
 def spanning_tree(pts: Points) -> list[list[int]]:

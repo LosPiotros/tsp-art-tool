@@ -4,9 +4,9 @@ from typing import Callable
 
 import numpy as np
 
-from core_types import PathJumps, Points
-import line_styles
-from style_registry import LineStyle, MakeFn, StyleInputs, register
+from engine.types import PathJumps, Points
+from engine import line_styles
+from engine.style_registry import LineStyle, MakeFn, StyleInputs, register
 
 
 def pattern_spacing(inp: StyleInputs) -> float:

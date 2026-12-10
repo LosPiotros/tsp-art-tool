@@ -1,4 +1,4 @@
-"""gui_look.py - part of the TSP art window (tsp_gui.App): Keys, theme and look, step bar, result cards, zoom, start screen, window, recent files, board diagram.
+"""gui/look.py - part of the TSP art window (tsp_gui.App): Keys, theme and look, step bar, result cards, zoom, start screen, window, recent files, board diagram.
 
 Module-level names of tsp_gui (settings files, labels, dialogs, constants) are used as
 G.<name>: G is the running tsp_gui module, set by tsp_gui when it imports this file, so
@@ -8,9 +8,9 @@ import tkinter as tk
 from tkinter import filedialog, ttk
 from tkinter import messagebox as _messagebox
 import tsp_core as core
-import ui_prefs
-from i18n import T
-from machine import GRBL_KEYS, MachineConfig, grbl_differences
+from gui import ui_prefs
+from gui.translate import T
+from engine.machine import GRBL_KEYS, MachineConfig, grbl_differences
 
 G = None
 

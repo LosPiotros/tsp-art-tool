@@ -79,7 +79,7 @@ def test_drawing_aspect_follows_paper_and_margin():
 
 # --------------------------------------------------------------- 20: recent files, drop
 def test_recent_list_newest_first_no_repeats(tmp_path):
-    import ui_prefs
+    from gui import ui_prefs
     p = ui_prefs.load()
     assert p['recent'] == [] and p['theme'] == 'light' and p['language'] == 'en'
     for name in ('a.png', 'b.tspart', 'A.PNG'):
@@ -94,7 +94,7 @@ def test_recent_list_newest_first_no_repeats(tmp_path):
 
 
 def test_ui_prefs_survive_a_broken_file(tmp_path):
-    import ui_prefs
+    from gui import ui_prefs
     with open(ui_prefs.PATH, 'w', encoding='utf-8') as f:
         f.write('{not json')
     assert ui_prefs.load()['recent'] == []
@@ -127,7 +127,7 @@ NEW_STYLES = ('harmonograph', 'spiral_dots', 'art_spirograph', 'art_rose', 'art_
 
 def test_new_styles_are_registered_and_bundled():
     import styles
-    import style_registry
+    from engine import style_registry
     assert not style_registry.LOAD_ERRORS
     for key in NEW_STYLES:
         assert key in core.LINE_STYLES
@@ -194,7 +194,7 @@ def test_gui_blank_page_picks_an_art_style(app, monkeypatch, tmp_path):
 
 # --------------------------------------------------------------- 7: border
 def test_border_loops_are_closed_and_stay_in_their_box():
-    import borders
+    from engine import borders
     box = (10.0, 20.0, 110.0, 170.0)
     for style in ('plain', 'wavy', 'meander'):
         L = borders.loop(box, style)
@@ -337,7 +337,7 @@ def test_gui_second_style_brush(app, tmp_path):
 
 # --------------------------------------------------------------- 8: colour layers
 def test_parse_pens():
-    import colour
+    from engine import colour
     assert colour.parse_pens('') == []
     assert [n for n, _ in colour.parse_pens('Black; red , #2040A0')] == ['black', 'red', '2040a0']
     for bad in ('black, gold', 'red, red', 'a,b,c,d,e', '#12345'):
@@ -350,7 +350,7 @@ def test_parse_pens():
 
 
 def test_split_recovers_pure_pens_and_white():
-    import colour
+    from engine import colour
     pens = colour.parse_pens('black, red, blue')
     cols = np.array([[255, 255, 255]] + [c for _, c in pens], float) / 255
     x = colour.split(cols[None, :, :], pens)                # 1 x 4 picture
@@ -372,11 +372,11 @@ def test_colour_layers_export_one_file_per_pen(settings, tmp_path):
     comps = core.compute_layers(core.prepare_rgb(im, {}), s)
     assert [c['pen'][0] for c in comps] == ['red', 'blue']      # black has no ink: left out
     r = core.export_layers(comps, s)
-    assert sorted(r['files']) == ['gcode', 'gcode_2', 'preview']
+    assert sorted(r['files']) == ['gcode', 'gcode_2']             # no _colour.png unless switched on
     assert r['files']['gcode'].endswith('kolory żółw_1-red.gcode')
     assert r['files']['gcode_2'].endswith('kolory żółw_2-blue.gcode')
     import os
-    for k in ('gcode', 'gcode_2', 'preview'):
+    for k in ('gcode', 'gcode_2'):
         assert os.path.isfile(r['files'][k])
     assert r['info']['pens'] == 'red, blue' and not r['info']['area_errors']
     g1 = open(r['files']['gcode'], encoding='utf-8').read().split('\n')
@@ -464,7 +464,7 @@ def test_gui_auto_tune_applies_and_can_be_undone(app, tmp_path):
 
 # --------------------------------------------------------------- 14, 25: keys, dark mode, tooltips
 def test_every_setting_has_a_tip():
-    import tips
+    from gui import tips
     for k in core.DEFAULTS:
         if k not in ('image', 'area_x_margin', 'area_y_min', 'tension_y'):   # no field in the window
             assert k in tips.TIPS, k
@@ -473,8 +473,8 @@ def test_every_setting_has_a_tip():
 
 
 def test_gui_tips_keys_and_dark_mode(app):
-    import tips
-    import ui_prefs
+    from gui import tips
+    from gui import ui_prefs
     n = tips.attach_all(app, {str(v): k for k, v in app.v.items()})
     assert n >= 30
     app._apply_theme(True, save=True)

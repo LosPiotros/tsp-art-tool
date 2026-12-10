@@ -1,4 +1,4 @@
-"""core_types.py - the shapes of the data the engine passes around, for readers and type checkers.
+"""engine/types.py - the shapes of the data the engine passes around, for readers and type checkers.
 
 Nothing here runs at drawing time: these are type aliases, TypedDicts and Protocols that
 describe the plain dicts and callables the engine already uses. The dicts stay plain dicts
@@ -47,7 +47,7 @@ class CancelToken(Protocol):
 
 # ---------------------------------------------------------------- settings
 class Settings(TypedDict, total=False):
-    """The drawing settings (core_defaults.DEFAULTS has every key with its default).
+    """The drawing settings (engine.defaults.DEFAULTS has every key with its default).
     Functions merge a partial dict over DEFAULTS, so callers may pass only some keys."""
     image: str
     # drawing
@@ -102,13 +102,15 @@ class Settings(TypedDict, total=False):
     name: str
     out_dir: str
     gcode_dir: str
+    save_preview: bool
+    save_settings: bool
 
 
 Stroke = tuple[str, float, list[tuple[float, float]]]   # (kind, radius fraction, points)
 
 
 class PrepSettings(TypedDict, total=False):
-    """Photo edits (core_defaults.PREP_DEFAULTS). Boxes and points are fractions of the turned
+    """Photo edits (engine.defaults.PREP_DEFAULTS). Boxes and points are fractions of the turned
     photo."""
     rotate: int                # 0, 90, 180, 270 counter-clockwise
     flip: bool
@@ -128,7 +130,7 @@ class PrepSettings(TypedDict, total=False):
 
 # ---------------------------------------------------------------- results
 class Computed(TypedDict, total=False):
-    """core_export.compute(): the line in working pixels and what shaped it."""
+    """engine.export.compute(): the line in working pixels and what shaped it."""
     path_px: Points
     tone: np.ndarray           # darkness 0..1 at each point
     jumps: JumpMask
@@ -141,7 +143,7 @@ class Computed(TypedDict, total=False):
 
 
 class Placed(TypedDict):
-    """core_export.place(): the line on the paper and in G-code coordinates."""
+    """engine.export.place(): the line on the paper and in G-code coordinates."""
     P_paper: Points
     P_work: Points
     paper: tuple[float, float]

@@ -3,8 +3,8 @@ from typing import Callable, Optional
 
 import numpy as np
 
-from core_types import JumpMask, Points
-from line_styles import sample_darkness
+from engine.types import JumpMask, Points
+from engine.line_styles import sample_darkness
 
 
 def resample_line(base: Points, step: float) -> tuple[Points, np.ndarray]:

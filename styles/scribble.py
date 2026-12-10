@@ -4,9 +4,9 @@ import math
 
 import numpy as np
 
-from core_types import PathJumps, Points
-import line_styles
-from style_registry import LineStyle, StyleInputs, register
+from engine.types import PathJumps, Points
+from engine import line_styles
+from engine.style_registry import LineStyle, StyleInputs, register
 from styles._trochoid import along_runs, loops_along
 
 DOT_SHARE = 6        # one route dot per this many stipples

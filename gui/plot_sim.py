@@ -8,7 +8,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageTk
 
 import tsp_core as core
-from i18n import T
+from gui.translate import T
 
 TICK_MS = 40
 SPEEDS = {'10x': 10, '60x': 60, '300x': 300, '1000x': 1000}

@@ -68,7 +68,7 @@ def test_palette_marks_the_chosen_tool(app):
 
 # 4: folding sections, remembered
 def test_sections_fold_and_are_remembered(app):
-    import ui_prefs
+    from gui import ui_prefs
     f = app._forms[0][0]                         # the Picture page
     r = next(r for r, sec in f.sections.items() if sec[1] == 'Background')
     nxt = min(k for k in f.sections if k > r)
@@ -163,7 +163,7 @@ def test_window_geometry_is_checked_and_remembered(app):
 
 def test_ui_prefs_with_wrong_types_fall_back(tmp_path):
     import json
-    import ui_prefs
+    from gui import ui_prefs
     p = tmp_path / 'ui.json'
     p.write_text(json.dumps({'folded': 'x', 'geometry': 5, 'zoomed': 'yes', 'sash': 'wide'}), encoding='utf-8')
     got = ui_prefs.load(str(p))

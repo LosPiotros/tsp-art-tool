@@ -5,9 +5,9 @@ import math
 
 import numpy as np
 
-from core_types import Points
-import line_styles
-from style_registry import LineStyle, register
+from engine.types import Points
+from engine import line_styles
+from engine.style_registry import LineStyle, register
 from styles.builtin import pattern_maker
 
 F1, F2 = 2.0, 3.0          # the two swings (a 2:3 figure) ...

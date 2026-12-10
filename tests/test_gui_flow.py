@@ -277,8 +277,8 @@ def test_style_picker(app, tmp_path):
     app._open_picture(str(path))
     pump(app, lambda: app.prepared_small is not None)
     app._open_style_picker()
-    import core_fields
-    keys = [st['key'] for st in core_fields.styles()]
+    from engine import fields
+    keys = [st['key'] for st in fields.styles()]
     assert set(app.style_tiles) == set(keys)
     assert sum(len(v) for v in app.style_tiles.values()) == len(keys) + 3    # 3 recommended, shown twice
     pump(app, lambda: all(lbl.cget('image') for v in app.style_tiles.values() for lbl in v), timeout=300)

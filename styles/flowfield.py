@@ -6,9 +6,9 @@ import math
 import numpy as np
 from scipy.ndimage import gaussian_filter, map_coordinates, sobel
 
-from core_types import PathJumps, Points
-from line_styles import chain_polylines, long_joins
-from style_registry import LineStyle, StyleInputs, register
+from engine.types import PathJumps, Points
+from engine.line_styles import chain_polylines, long_joins
+from engine.style_registry import LineStyle, StyleInputs, register
 
 STROKE_SHARE = 5        # one stroke per this many stipples
 STROKE_LEN = 7.0        # stroke length in dot spacings

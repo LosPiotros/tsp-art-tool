@@ -10,8 +10,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import pytest
 from PIL import Image
 
-import cncjs
-
+from engine import cncjs
 STATUS = [{
     'port': '/dev/ttyACM0', 'baudrate': 115200,
     'controller': {'type': 'Grbl', 'settings': {'version': '0.9j', 'parameters': {}, 'settings': {

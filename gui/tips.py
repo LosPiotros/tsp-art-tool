@@ -69,7 +69,9 @@ TIPS = {
     'home_at_end': 'At the end: pause, then go back home. Off = stay where the line ends.',
     # output
     'name': 'File name for the drawing (empty = picture name plus dots and paper).',
-    'out_dir': 'Folder for the SVG, previews and settings file.',
+    'out_dir': 'Folder for the SVG and, when switched on, the preview pictures and settings file.',
+    'save_preview': 'Also write NAME_preview.png (and the prepared picture, colour mix). Off = only G-code and SVG.',
+    'save_settings': 'Also write NAME_settings.txt: every setting and the result facts.',
     'gcode_dir': 'Folder for the G-code: the plotter share (\\\\polargraph\\gcode) for CNCjs.',
     # picture
     'soft': 'Softens the edge of the cut-out so the drawing fades out instead of stopping hard.',

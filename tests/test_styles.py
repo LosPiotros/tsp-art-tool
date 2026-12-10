@@ -2,8 +2,8 @@
 import numpy as np
 import pytest
 
-import core_image
-import style_registry as R
+from engine import image
+from engine import style_registry as R
 import tsp_core as core
 
 NEW = ['tree', 'scribble', 'circle_spiral', 'flowfield']
@@ -130,9 +130,9 @@ def test_detail_strokes_do_not_touch_the_cutout():
     from conftest import make_photo
     photo, _ = make_photo()
     box = (0.1, 0.08, 0.9, 0.95)
-    core_image.cv2.setRNGSeed(1)                 # GrabCut's start depends on OpenCV's random state
+    image.cv2.setRNGSeed(1)                 # GrabCut's start depends on OpenCV's random state
     a = core.compute_mask(photo, box, [])
-    core_image.cv2.setRNGSeed(1)
+    image.cv2.setRNGSeed(1)
     b = core.compute_mask(photo, box, [('none', 0.1, [(0.5, 0.5)]), ('more', 0.1, [(0.2, 0.2)])])
     assert np.array_equal(a, b)
 
@@ -168,7 +168,7 @@ def _strokes(n=600, seed=0):
 
 
 def test_two_opt_joining_is_shorter_and_complete():
-    import line_styles as L
+    from engine import line_styles as L
     polys = _strokes()
     a, ja = L.chain_polylines(polys, improve=False, with_joins=True)
     b, jb = L.chain_polylines(polys, with_joins=True)

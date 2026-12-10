@@ -71,7 +71,7 @@ def test_safe_label_follows_the_placement(app):
 
 
 def test_history_jump_and_labels():
-    from history import History, describe_change
+    from gui.history import History, describe_change
     h = History(0)
     for k in (1, 2, 3):
         h.record(k, f'step {k}')

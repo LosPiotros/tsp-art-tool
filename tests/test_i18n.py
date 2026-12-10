@@ -4,14 +4,14 @@ import re
 
 import pytest
 
-import i18n
+pytest.importorskip('gui.i18n', reason='the Polish texts (gui/i18n.py) are kept out of git')
 
-
+from gui import translate  # noqa: E402
 @pytest.fixture
 def polish():
-    i18n.set_language('pl')
+    translate.set_language('pl')
     yield
-    i18n.set_language('en')
+    translate.set_language('en')
 
 
 def _fields(s):
@@ -19,35 +19,35 @@ def _fields(s):
 
 
 def test_templates_keep_their_fields():
-    for en, pl in i18n.PL.items():
+    for en, pl in translate.PL.items():
         assert _fields(en) == _fields(pl), en
 
 
 def test_english_is_untouched_and_unknown_text_passes_through(polish):
-    assert i18n.T('Generate') == 'Generuj'
-    assert i18n.T('  Line style\n') == '  Styl linii\n'           # spaces and newlines kept
-    assert i18n.T('something new') == 'something new'
-    i18n.set_language('en')
-    assert i18n.T('Generate') == 'Generate'
-    i18n.set_language('xx')
-    assert i18n.LANG == 'en'
+    assert translate.T('Generate') == 'Generuj'
+    assert translate.T('  Line style\n') == '  Styl linii\n'           # spaces and newlines kept
+    assert translate.T('something new') == 'something new'
+    translate.set_language('en')
+    assert translate.T('Generate') == 'Generate'
+    translate.set_language('xx')
+    assert translate.LANG == 'en'
 
 
 def test_every_tip_and_drop_down_label_has_polish(polish):
-    import tips
+    from gui import tips
     import tsp_gui
-    missing = [k for k, text in tips.TIPS.items() if i18n.T(text) == text]
+    missing = [k for k, text in tips.TIPS.items() if translate.T(text) == text]
     assert not missing, missing
     for setting, table in tsp_gui.BASE_LABELLED.items():
-        polish_labels = i18n.labelled(table)
+        polish_labels = translate.labelled(table)
         assert sorted(polish_labels.values()) == sorted(table.values()), setting     # same stored keys
         assert len(polish_labels) == len(table), setting                            # no two labels merged
-        untranslated = [label for label in table if i18n.T(label) == label and label not in ('Spiral',)]
+        untranslated = [label for label in table if translate.T(label) == label and label not in ('Spiral',)]
         assert not untranslated or setting == 'line_style', (setting, untranslated)
     for _, _, _, name in tsp_gui.TOOLS:
-        assert i18n.T(name) != name
+        assert translate.T(name) != name
     for _, step in tsp_gui.STEPS:
-        assert i18n.T(step) != step
+        assert translate.T(step) != step
 
 
 @pytest.fixture
@@ -58,7 +58,7 @@ def app_pl(tmp_path, monkeypatch):
     except Exception as e:
         pytest.skip(f'no usable Tk display: {e}')
     import tsp_gui
-    import ui_prefs
+    from gui import ui_prefs
     ui_prefs.save({**ui_prefs.load(), 'language': 'pl'})
     monkeypatch.setattr(tsp_gui, 'CONFIG', str(tmp_path / 'settings.json'))
     monkeypatch.setattr(tsp_gui, 'PRESETS', str(tmp_path / 'presets.json'))
@@ -73,7 +73,7 @@ def app_pl(tmp_path, monkeypatch):
     a.update()
     yield a
     a.destroy()
-    i18n.set_language('en')
+    translate.set_language('en')
     tsp_gui.LABELLED = dict(tsp_gui.BASE_LABELLED)
 
 
@@ -117,7 +117,7 @@ def test_result_report_in_polish(polish):
 
 def test_language_choice_is_saved(app_pl, monkeypatch):
     import tsp_gui
-    import ui_prefs
+    from gui import ui_prefs
     shown = []
     monkeypatch.setattr(tsp_gui._messagebox, 'showinfo', lambda *a, **k: shown.append(a))
     app_pl._set_language('en')
@@ -142,14 +142,14 @@ def test_no_polish_text_for_english_that_is_gone():
     import os
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     consts = set()
-    for path in glob.glob(os.path.join(root, '*.py')) + glob.glob(os.path.join(root, 'styles', '*.py')):
-        if os.path.basename(path) == 'i18n.py':
+    for path in [p for d in ('', 'engine', 'gui', 'styles') for p in glob.glob(os.path.join(root, d, '*.py'))]:
+        if os.path.basename(path) in ('translate.py', 'i18n.py'):
             continue
         with open(path, encoding='utf-8') as f:
             tree = ast.parse(f.read())
         for node in ast.walk(tree):
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
                 consts.update((node.value, node.value.strip()))
-    gone = [k for k in i18n.PL
+    gone = [k for k in translate.PL
             if k not in consts and k.strip() not in consts and k not in BUILT_AT_RUN_TIME]
     assert gone == [], 'PL entries whose English text is no longer in the code: %r' % gone

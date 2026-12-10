@@ -2,9 +2,7 @@
 import numpy as np
 from scipy.spatial import cKDTree
 
-import core_stipple as cs
-
-
+from engine import stipple as cs
 def test_block_labels_match_the_full_lookup():
     rng = np.random.default_rng(3)
     for W, H, n in ((301, 207, 300), (640, 480, 2000), (97, 403, 150)):

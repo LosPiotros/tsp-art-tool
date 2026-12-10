@@ -1,11 +1,11 @@
-"""gui_styles.py - part of the TSP art window (tsp_gui.App): the style picker.
+"""gui/style_picker.py - part of the TSP art window (tsp_gui.App): the style picker.
 
-A window with the three styles that suit the open picture (core_advice, with the reason) and
+A window with the three styles that suit the open picture (advice, with the reason) and
 then every style by group, each as a small rough drawing of the picture. Click one to use it.
 The previews are made on worker threads (core.quick_image at draft level) and arrive through
 the window's queue as 'style_tile' messages.
 
-Module-level names of tsp_gui are used as G.<name> (see gui_tabs.py)."""
+Module-level names of tsp_gui are used as G.<name> (see gui/tabs.py)."""
 import threading
 import tkinter as tk
 from concurrent.futures import ThreadPoolExecutor
@@ -13,10 +13,10 @@ from tkinter import ttk
 
 from PIL import ImageTk
 
-import core_advice
-import core_fields
+from engine import advice
+from engine import fields
 import tsp_core as core
-from i18n import T
+from gui.translate import T
 
 G = None
 
@@ -56,18 +56,18 @@ class StylePickerMixin:
         win.bind('<MouseWheel>', lambda e: canvas.yview_scroll(-1 if e.delta > 0 else 1, 'units'))
 
         current = s.get('line_style')
-        styles = core_fields.styles()
+        styles = fields.styles()
         names = {st['key']: st for st in styles}
         faces = self.prep.get('faces') or ()
-        advice = [a for a in core_advice.recommend(self.prepared_small, faces) if a['key'] in names]
+        picks = [a for a in advice.recommend(self.prepared_small, faces) if a['key'] in names]
         self.style_tiles = {}                 # key -> [(image label, ...)]
         self.style_images = []                # keep PhotoImages alive
         row = 0
-        if advice:
+        if picks:
             ttk.Label(inner, text='Suits this picture', font=G.BOLD).grid(
                 row=row, column=0, columnspan=COLUMNS, sticky='w', pady=(0, 4))
             row += 1
-            for i, a in enumerate(advice):
+            for i, a in enumerate(picks):
                 self._style_tile(inner, row, i, names[a['key']], current, T(a['reason']))
             row += 1
         group = None

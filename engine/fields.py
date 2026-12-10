@@ -7,10 +7,9 @@ Choices are [value, label] pairs; labels are English and translated by the front
 from dataclasses import asdict, dataclass
 from typing import Any, Optional
 
-import borders
-import core_defaults
-import style_registry
-
+from engine import borders
+from engine import defaults
+from engine import style_registry
 FieldDict = dict[str, Any]
 
 
@@ -54,17 +53,17 @@ FLATBED = {'machine': ['xy']}
 
 def fields() -> list[FieldDict]:
     """How a screen shows each setting: label, group, kind, range, step, unit, help, choices.
-    Values and defaults stay in core_defaults.DEFAULTS; this is presentation only."""
+    Values and defaults stay in defaults.DEFAULTS; this is presentation only."""
     def pick(d: dict[str, str]) -> list[list[str]]:     # engine maps label -> key
         return [[v, k] for k, v in d.items()]
     styles = [[st.key, st.label] for st in style_registry.all_styles()]
-    papers = [[p, p] for p in core_defaults.PAPERS] + [['Custom', 'Custom']]
+    papers = [[p, p] for p in defaults.PAPERS] + [['Custom', 'Custom']]
     return [
         # drawing
         _field('stipples', 'Dots', 'drawing', 'int', 1000, 150000, 1000, help='More dots: finer drawing, longer plot.'),
         _field('gamma', 'Contrast', 'drawing', 'float', 0.5, 5, 0.1, help='Higher keeps light areas lighter.'),
         _field('line_style', 'Line style', 'drawing', 'choice', choices=styles),
-        _field('tone_model', 'Tone curve', 'drawing', 'choice', choices=pick(core_defaults.TONE_LABELS), advanced=True),
+        _field('tone_model', 'Tone curve', 'drawing', 'choice', choices=pick(defaults.TONE_LABELS), advanced=True),
         _field('white_cutoff', 'White cutoff', 'drawing', 'float', 0, 0.5, 0.01,
            help='Areas lighter than this get no dots.', advanced=True),
         _field('max_dark', 'Darkness limit', 'drawing', 'float', 0.2, 1, 0.05,
@@ -74,9 +73,9 @@ def fields() -> list[FieldDict]:
         _field('pens', 'Colour pens', 'drawing', 'text', advanced=True,
            help='Colour layers: your pens in plotting order, e.g. "black, red, blue". One line and one '
                 'G-code file per pen. Empty = one pen.'),
-        _field('smooth', 'Round the corners', 'drawing', 'choice', choices=pick(core_defaults.SMOOTH_LABELS), advanced=True),
-        _field('start_at', 'Start the line', 'drawing', 'choice', choices=pick(core_defaults.ENDPOINTS), advanced=True),
-        _field('end_at', 'End the line', 'drawing', 'choice', choices=pick(core_defaults.ENDPOINTS), advanced=True),
+        _field('smooth', 'Round the corners', 'drawing', 'choice', choices=pick(defaults.SMOOTH_LABELS), advanced=True),
+        _field('start_at', 'Start the line', 'drawing', 'choice', choices=pick(defaults.ENDPOINTS), advanced=True),
+        _field('end_at', 'End the line', 'drawing', 'choice', choices=pick(defaults.ENDPOINTS), advanced=True),
         _field('generations', 'Dot placement rounds', 'drawing', 'int', 5, 200, 5,
            help='More rounds: evener dots, slower.', advanced=True),
         # paper

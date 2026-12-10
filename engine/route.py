@@ -1,4 +1,4 @@
-"""core_route.py - the line through the dots (TSP route, Hilbert, greedy), long-jump marks,
+"""engine/route.py - the line through the dots (TSP route, Hilbert, greedy), long-jump marks,
 smoothing, plot time.
 Part of the TSP engine; tsp_core re-exports everything here, so use core.<name> from outside."""
 import math
@@ -8,8 +8,8 @@ from typing import Optional, Union
 import numpy as np
 from scipy.spatial import cKDTree
 
-from core_defaults import Cancelled, JUMP_FACTOR, TSP_STYLES, noop
-from core_types import CancelToken, JumpMask, Points, ProgressFn, Smooth
+from engine.defaults import Cancelled, JUMP_FACTOR, TSP_STYLES, noop
+from engine.types import CancelToken, JumpMask, Points, ProgressFn, Smooth
 
 GAIN_EPS = 1e-9            # a move must shorten the line by more than this to count
 OR_OPT_RUNS = (1, 2, 3)    # Or-opt moves runs of this many points

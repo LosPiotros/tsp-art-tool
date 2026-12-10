@@ -1,4 +1,4 @@
-"""gui_library.py - part of the TSP art window (tsp_gui.App): The history and gallery tabs.
+"""gui/library.py - part of the TSP art window (tsp_gui.App): The history and gallery tabs.
 
 Module-level names of tsp_gui (settings files, labels, dialogs, constants) are used as
 G.<name>: G is the running tsp_gui module, set by tsp_gui when it imports this file, so
@@ -7,8 +7,8 @@ import os
 import tkinter as tk
 from tkinter import filedialog, ttk
 from PIL import Image, ImageTk
-import gallery
-from history import History, Ref, describe_change
+from gui import gallery
+from gui.history import History, Ref, describe_change
 
 G = None
 
@@ -89,11 +89,14 @@ class LibraryMixin:
     def _to_gallery(self, r, prep):
         """Keep the drawing in the gallery (only when its G-code was written)."""
         files = r.get('files', {})
-        if 'gcode' not in files or 'preview' not in files:
+        thumb = files.get('preview')
+        if thumb is None:       # no preview file written: the picture in memory
+            thumb = r['colour_preview'] if r.get('colour_preview') is not None else r.get('preview_image')
+        if 'gcode' not in files or thumb is None:
             return
         name = os.path.splitext(os.path.basename(self.v['image'].get()))[0] or 'drawing'
         try:
-            gallery.add(G.GALLERY, name, files['preview'], {k: var.get() for k, var in self.v.items()},
+            gallery.add(G.GALLERY, name, thumb, {k: var.get() for k, var in self.v.items()},
                         prep, r.get('info'), files)
         except Exception as e:
             self.status.configure(text=f'{self.status.cget("text")}. Not added to the gallery: {e}')

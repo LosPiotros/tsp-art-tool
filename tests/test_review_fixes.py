@@ -5,17 +5,17 @@ import zipfile
 import numpy as np
 import pytest
 
-import machine
-import project_file
-import core_image
+from engine import machine
+from engine import project_file
+from engine import image
 import tsp_core as core
-from machine import MachineConfig
+from engine.machine import MachineConfig
 
 
 # ------------------------------------------------------------------ 10: faster cut-out tidy
 def _tidy_mask_reference(fg):
     """The loop version from before 2026-12-05."""
-    cv2 = core_image.cv2
+    cv2 = image.cv2
     h, w = fg.shape
     n, labels, stats, _ = cv2.connectedComponentsWithStats(fg)
     keep = np.zeros(n, bool)
@@ -36,7 +36,7 @@ def test_tidy_mask_same_as_before(seed):
     fg[40:260, 60:340] = 255
     fg[rng.random(fg.shape) < 0.04] = 0              # holes
     fg[rng.random(fg.shape) < 0.01] = 255            # specks
-    assert np.array_equal(core_image._tidy_mask(fg.copy()), _tidy_mask_reference(fg.copy()))
+    assert np.array_equal(image._tidy_mask(fg.copy()), _tidy_mask_reference(fg.copy()))
 
 
 # ------------------------------------------------------------------ 7: G-code line numbers

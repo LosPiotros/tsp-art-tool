@@ -1,4 +1,4 @@
-"""core_export.py - compute (picture -> line), previews, auto-tune, variants, G-code / SVG /
+"""engine/export.py - compute (picture -> line), previews, auto-tune, variants, G-code / SVG /
 settings export.
 Part of the TSP engine; tsp_core re-exports everything here, so use core.<name> from outside."""
 import math
@@ -12,24 +12,24 @@ import numpy as np
 from PIL import Image, ImageDraw
 from scipy.ndimage import gaussian_filter
 
-import borders
-import signature
-import colour
-import style_registry
-from machine import MachineConfig
+from engine import borders
+from engine import signature
+from engine import colour
+from engine import style_registry
+from engine.machine import MachineConfig
 
-from core_defaults import (
+from engine.defaults import (
     Cancelled, DEFAULTS, DRAFT_GENERATIONS, DRAFT_MAX_DOTS, DRAFT_MIN_DOTS, DRAFT_RES,
     FEED_STEP, QUICK_GENERATIONS, QUICK_MAX_DOTS, QUICK_MIN_DOTS, QUICK_RES,
     SMOOTH_LABELS, TONE_LABELS, noop,
 )
-from core_paper import (
+from engine.paper import (
     endpoint_index, border_box, check_area, fit_params, orient_line, paper_size, paper_to_work,
 )
-from core_image import REGION_MIN_SHARE, apply_detail, join_lines, split_region
-from core_stipple import density, mm_per_px_at, stipple
-from core_route import jump_mask, plot_minutes, smooth_line, tsp_path
-from core_types import (
+from engine.image import REGION_MIN_SHARE, apply_detail, join_lines, split_region
+from engine.stipple import density, mm_per_px_at, stipple
+from engine.route import jump_mask, plot_minutes, smooth_line, tsp_path
+from engine.types import (
     CancelToken, Computed, LogFn, Placed, Points, ProgressFn, Quality, Settings,
 )
 

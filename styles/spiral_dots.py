@@ -6,9 +6,9 @@ import math
 import numpy as np
 from scipy.spatial import cKDTree
 
-from core_types import Loops, PathJumps, Points
-import line_styles
-from style_registry import LineStyle, StyleInputs, register
+from engine.types import Loops, PathJumps, Points
+from engine import line_styles
+from engine.style_registry import LineStyle, StyleInputs, register
 
 SHARE = line_styles.CIRCLE_SHARE      # one spiral per this many stipples
 SIZE = 0.48                           # biggest spiral radius, as a share of the nearest-dot distance

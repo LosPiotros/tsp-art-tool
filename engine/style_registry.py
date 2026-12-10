@@ -27,7 +27,7 @@ from typing import Any, Callable, NamedTuple, Optional, Protocol
 
 import numpy as np
 
-from core_types import CancelToken, Endpoint, JumpMask, Points, ProgressFn, Settings, StyleKind
+from engine.types import CancelToken, Endpoint, JumpMask, Points, ProgressFn, Settings, StyleKind
 
 KINDS: tuple[StyleKind, ...] = ('tsp', 'loop', 'pattern')
 

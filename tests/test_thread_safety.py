@@ -1,5 +1,5 @@
 """Worker threads must never touch tkinter. Every background job in the window (tsp_gui and its
-gui_* parts) is a nested
+gui/ parts) is a nested
 function called `work`; inside it the only allowed `self.` attributes are the queue and the
 cancel flag. Static check - runs without tkinter."""
 import ast
@@ -7,7 +7,7 @@ import glob
 import os
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SOURCES = [os.path.join(HERE, 'tsp_gui.py')] + sorted(glob.glob(os.path.join(HERE, 'gui_*.py')))
+SOURCES = [os.path.join(HERE, 'tsp_gui.py')] + sorted(glob.glob(os.path.join(HERE, 'gui', '*.py')))
 
 
 def trees():

@@ -5,7 +5,7 @@ import time
 
 from PIL import Image
 
-import gallery
+from gui import gallery
 import tsp_core as core
 from conftest import make_face
 

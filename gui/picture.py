@@ -1,4 +1,4 @@
-"""gui_picture.py - part of the TSP art window (tsp_gui.App): Opening a picture, the editor canvas (crop, box, strokes) and the cut-out.
+"""gui/picture.py - part of the TSP art window (tsp_gui.App): Opening a picture, the editor canvas (crop, box, strokes) and the cut-out.
 
 Module-level names of tsp_gui (settings files, labels, dialogs, constants) are used as
 G.<name>: G is the running tsp_gui module, set by tsp_gui when it imports this file, so
@@ -8,7 +8,7 @@ import threading
 from tkinter import filedialog, ttk
 from PIL import Image, ImageTk
 import tsp_core as core
-from i18n import T
+from gui.translate import T
 
 G = None
 

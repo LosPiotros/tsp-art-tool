@@ -1,4 +1,4 @@
-"""core_defaults.py - the settings and their defaults, papers, option lists, shared constants.
+"""engine/defaults.py - the settings and their defaults, papers, option lists, shared constants.
 Part of the TSP engine; tsp_core re-exports everything here, so use core.<name> from outside.
 
 This module only holds data: importing it does not load the line style plugins. The style
@@ -6,8 +6,8 @@ lists (LINE_STYLES, LINE_STYLE_LABELS, ...) are computed from style_registry whe
 (see __getattr__ at the end), so they always match the registered plugins."""
 from typing import Any
 
-from core_types import PrepSettings, Settings
-from machine import MachineConfig
+from engine.types import PrepSettings, Settings
+from engine.machine import MachineConfig
 
 
 PAPERS = {  # portrait width, height in mm
@@ -84,6 +84,8 @@ DEFAULTS: Settings = {
     'name': '',
     'out_dir': '',
     'gcode_dir': '',
+    'save_preview': False,    # also write NAME_preview.png (+ _prepared.png, _colour.png)
+    'save_settings': False,   # also write NAME_settings.txt
 }
 
 PREP_DEFAULTS: Settings = {
@@ -141,7 +143,7 @@ def rembg_available() -> bool:
 
 
 def _style_tables() -> dict[str, Any]:
-    import style_registry
+    from engine import style_registry
     labels = style_registry.labels()
     return {
         'LINE_STYLES': style_registry.keys(),

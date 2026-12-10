@@ -1,4 +1,4 @@
-"""gui_render.py - part of the TSP art window (tsp_gui.App): Previews, variants, generating the drawing and the dot suggestion.
+"""gui/render.py - part of the TSP art window (tsp_gui.App): Previews, variants, generating the drawing and the dot suggestion.
 
 Module-level names of tsp_gui (settings files, labels, dialogs, constants) are used as
 G.<name>: G is the running tsp_gui module, set by tsp_gui when it imports this file, so
@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from tkinter import filedialog, ttk
 from PIL import Image, ImageTk
 import tsp_core as core
-from i18n import T
+from gui.translate import T
 
 G = None
 
@@ -218,12 +218,12 @@ class DrawingMixin:
             r = self.result
             if r.get('colour_preview') is not None:
                 self._show(self.cv_result, r['colour_preview'], 'result',
-                           'All pens mixed. Each pen has its own _preview.png and G-code file')
+                           'All pens mixed. Each pen has its own G-code file')
                 return
             img = core.mark_jumps(r['preview_image'], r['jump_segments'], 10,
                                   self.result_settings['pen_mm'])
             self._show(self.cv_result, img, 'result',
-                       'Long jumps in red. Open the _preview.png at 100% to judge the real line density')
+                       'Long jumps in red. Save the preview pictures (Output) and open _preview.png at 100% to judge the real line density')
 
     def _ba_drag(self, ev):
         if self._ba_box is None:

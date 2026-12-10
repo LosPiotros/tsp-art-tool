@@ -8,7 +8,7 @@ import pytest
 from PIL import Image
 
 import tsp_core as core
-from machine import MachineConfig
+from engine.machine import MachineConfig
 from conftest import make_face, make_photo
 
 G1 = re.compile(r'^G1 X-?\d+\.\d{2} Y-?\d+\.\d{2}$')
@@ -367,7 +367,7 @@ def test_export_with_polish_names_in_cp1252_mode(tmp_path):
         'import sys, tsp_core as core\n'
         'from conftest import make_face\n'
         'd = sys.argv[1]\n'
-        's = {**core.DEFAULTS, "image": d + "/żółw kot.png", "stipples": 1000, "generations": 3}\n'
+        's = {**core.DEFAULTS, "image": d + "/żółw kot.png", "stipples": 1000, "generations": 3, "save_settings": True}\n'
         'r = core.export(core.compute(make_face(), s), s)\n'
         'print(sorted(r["files"]))\n'
     )
@@ -384,8 +384,22 @@ def test_export_with_polish_names_in_cp1252_mode(tmp_path):
     assert not [n for n in names if n.endswith('.part')]
 
 
+def test_export_writes_only_gcode_and_svg_unless_switched_on(settings, face, tmp_path):
+    s = {**settings, 'stipples': 1000, 'generations': 3, 'name': 'only'}
+    comp = core.compute(face, s)
+    r = core.export(comp, s)
+    assert sorted(r['files']) == ['gcode', 'svg']
+    assert sorted(os.listdir(tmp_path)) == ['only.gcode', 'only.svg']
+    assert r['preview_image'] is not None                 # still there for the window
+    r = core.export(comp, {**s, 'save_preview': True, 'save_settings': True}, prepared=face)
+    assert sorted(r['files']) == ['gcode', 'prepared', 'preview', 'settings', 'svg']
+    assert sorted(os.listdir(tmp_path)) == ['only.gcode', 'only.svg', 'only_prepared.png',
+                                            'only_preview.png', 'only_settings.txt']
+
+
 def test_export_refuses_gcode_outside_the_area(settings, face, tmp_path):
-    s = {**settings, 'stipples': 1000, 'generations': 3, 'paper': 'A3', 'paper_top_y': 400}
+    s = {**settings, 'stipples': 1000, 'generations': 3, 'paper': 'A3', 'paper_top_y': 400,
+         'save_settings': True}
     r = core.export(core.compute(face, s), s)
     assert r['info']['area_errors']
     assert r['gcode_refused'] and 'gcode' not in r['files']
@@ -629,7 +643,7 @@ def test_new_styles_make_one_line_inside_the_picture(face, settings, style):
 
 
 def test_zigzag_is_longer_where_it_is_dark():
-    import line_styles
+    from engine import line_styles
     dens = np.zeros((200, 400))
     dens[:, 200:] = 1.0                                       # right half dark
     P = line_styles.squiggle_path(dens, 10)
@@ -639,14 +653,14 @@ def test_zigzag_is_longer_where_it_is_dark():
 
 
 def test_spiral_stays_in_the_inscribed_circle():
-    import line_styles
+    from engine import line_styles
     P = line_styles.spiral_path(np.full((300, 400), 0.5), 12)
     r = np.linalg.norm(P - [200, 150], axis=1)
     assert r.max() <= 150
 
 
 def test_circles_loop_round_each_dot():
-    import line_styles
+    from engine import line_styles
     dots = np.c_[np.arange(10) * 10.0, np.zeros(10)]
     P, starts = line_styles.circles_path(dots)
     assert len(starts) == 10
@@ -655,7 +669,7 @@ def test_circles_loop_round_each_dot():
 
 
 def test_hilbert_is_finer_where_dark():
-    import line_styles
+    from engine import line_styles
     dens = np.zeros((256, 256))
     dens[:, 128:] = 1.0
     P = line_styles.hilbert_path(dens, 2000)
@@ -665,7 +679,7 @@ def test_hilbert_is_finer_where_dark():
 
 
 def test_cells_make_closed_loops_round_each_dot():
-    import line_styles
+    from engine import line_styles
     rng = np.random.default_rng(1)
     dots = rng.random((200, 2)) * 100
     P, starts = line_styles.cells_path(dots)
@@ -676,7 +690,7 @@ def test_cells_make_closed_loops_round_each_dot():
 
 
 def test_chain_visits_every_curve_once():
-    import line_styles
+    from engine import line_styles
     polys = [(np.array([[0.0, 0.0], [1.0, 0.0]]), False),
              (np.array([[10.0, 0.0], [11.0, 0.0]]), False),
              (np.array([[2.0, 0.0], [3.0, 1.0], [2.0, 2.0]]), True)]

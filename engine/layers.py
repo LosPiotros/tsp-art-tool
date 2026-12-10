@@ -1,4 +1,4 @@
-"""core_layers.py - colour layers: one drawing and G-code file per pen.
+"""engine/layers.py - colour layers: one drawing and G-code file per pen.
 Part of the TSP engine; tsp_core re-exports everything here, so use core.<name> from outside."""
 import datetime
 import os
@@ -7,14 +7,14 @@ from typing import Any, Optional
 import numpy as np
 from PIL import Image
 
-import colour
-from colour import Pen
+from engine import colour
+from engine.colour import Pen
 
-from core_defaults import DEFAULTS, noop
-from core_export import (
+from engine.defaults import DEFAULTS, noop
+from engine.export import (
     compute, gcode_lines, output_dirs, place, render, render_true, write_svg, write_text_atomic,
 )
-from core_types import (
+from engine.types import (
     CancelToken, Computed, LogFn, Placed, Points, PrepSettings, ProgressFn, Quality, Settings,
 )
 
@@ -66,8 +66,8 @@ def mix_render(placed: list[Points], pens: list[Pen], pw: float, ph: float, pen_
 
 def export_layers(comps: list[Computed], s: Settings, prep: Optional[PrepSettings] = None,
                   prepared: Optional[Image.Image] = None) -> dict[str, Any]:
-    """Export every pen layer (its own .gcode, .svg, previews) plus NAME_colour.png, the layers
-    mixed in their colours. Returns the first layer's result with 'layers' (every result),
+    """Export every pen layer (its own .gcode, .svg, previews) plus, with s['save_preview'],
+    NAME_colour.png, the layers mixed in their colours. Returns the first layer's result with 'layers' (every result),
     'colour_preview', the total line and time, and every layer's area errors; files has
     'gcode', 'gcode_2', ... in plotting order."""
     s = {**DEFAULTS, **s}
@@ -85,8 +85,9 @@ def export_layers(comps: list[Computed], s: Settings, prep: Optional[PrepSetting
     for i, r in enumerate(results):
         if 'gcode' in r['files']:
             files['gcode' if i == 0 else f'gcode_{i + 1}'] = r['files']['gcode']
-    files['preview'] = os.path.join(out_dir, base + '_colour.png')
-    img.save(files['preview'])
+    if s['save_preview']:
+        files['preview'] = os.path.join(out_dir, base + '_colour.png')
+        img.save(files['preview'])
     info = dict(results[0]['info'])
     info['area_errors'] = [f'{c["pen"][0]}: {e}' for c, r in zip(comps, results)
                            for e in r['info']['area_errors']]
@@ -137,8 +138,9 @@ def _settings_text(s: Settings, comp: Computed, prep: Optional[PrepSettings], pl
 
 def export(comp: Computed, s: Settings, prep: Optional[PrepSettings] = None,
            prepared: Optional[Image.Image] = None) -> dict[str, Any]:
-    """Write svg, preview png, prepared image, settings txt and, last, the G-code. Returns the
-    result dict. When the line leaves the firmware drawing area the G-code is NOT written
+    """Write NAME.svg and, last, NAME.gcode; NAME_preview.png and NAME_prepared.png only with
+    s['save_preview'], NAME_settings.txt only with s['save_settings']. Returns the result dict
+    (its 'preview_image' is always there, written or not). When the line leaves the firmware drawing area the G-code is NOT written
     (result['gcode_refused'] is True and files has no 'gcode'), so nothing unsafe reaches
     the CNCjs folder."""
     s = {**DEFAULTS, **s}
@@ -147,20 +149,20 @@ def export(comp: Computed, s: Settings, prep: Optional[PrepSettings] = None,
     out_dir, gc_dir = output_dirs(s)
     pw, ph = pl['paper']
     gcode_path = os.path.join(gc_dir, name + '.gcode')
-    files = {
-        'svg': os.path.join(out_dir, name + '.svg'),
-        'preview': os.path.join(out_dir, name + '_preview.png'),
-        'settings': os.path.join(out_dir, name + '_settings.txt'),
-    }
+    files = {'svg': os.path.join(out_dir, name + '.svg')}
     write_svg(files['svg'], pl['P_paper'], pw, ph, float(s['pen_mm']))
     preview = render(pl['P_paper'], pw, ph, float(s['pen_mm']))
-    preview.save(files['preview'])
-    if prepared is not None:
-        files['prepared'] = os.path.join(out_dir, name + '_prepared.png')
-        prepared.save(files['prepared'])
+    if s['save_preview']:
+        files['preview'] = os.path.join(out_dir, name + '_preview.png')
+        preview.save(files['preview'])
+        if prepared is not None:
+            files['prepared'] = os.path.join(out_dir, name + '_prepared.png')
+            prepared.save(files['prepared'])
     refused = bool(pl['info']['area_errors'])
-    with open(files['settings'], 'w', encoding='utf-8') as f:
-        f.write(_settings_text(s, comp, prep, pl, gcode_path, refused))
+    if s['save_settings']:
+        files['settings'] = os.path.join(out_dir, name + '_settings.txt')
+        with open(files['settings'], 'w', encoding='utf-8') as f:
+            f.write(_settings_text(s, comp, prep, pl, gcode_path, refused))
     if not refused:
         write_text_atomic(gcode_path, '\n'.join(gcode_lines(pl['P_work'], s, pl['feeds'])) + '\n')
         files = {'gcode': gcode_path, **files}

@@ -1,7 +1,7 @@
 """The tool's machine defaults must match the plotter's live $$ (owner's dump of 2026-12-05)."""
 import os
 
-import machine
+from engine import machine
 import tsp_core as core
 
 DUMP = os.path.join(os.path.dirname(__file__), 'data', 'grbl_settings_2026-12-05.txt')
