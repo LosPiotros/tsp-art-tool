@@ -67,6 +67,15 @@ def private_gallery(tmp_path, monkeypatch):
     return folder
 
 
+@pytest.fixture(autouse=True)
+def fresh_dots():
+    """Every test places its own dots (no reuse from an earlier test)."""
+    from engine import export
+    export.clear_dots_cache()
+    yield
+    export.clear_dots_cache()
+
+
 # ---------------------------------------------------------------- real-window fixtures
 @pytest.fixture
 def app(tmp_path, monkeypatch):

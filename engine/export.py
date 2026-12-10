@@ -1,6 +1,7 @@
 """engine/export.py - compute (picture -> line), previews, auto-tune, variants, G-code / SVG /
 settings export.
 Part of the TSP engine; tsp_core re-exports everything here, so use core.<name> from outside."""
+import hashlib
 import math
 import os
 import re
@@ -43,6 +44,44 @@ RES_PER_DOT = 130                 # ... as sqrt(dots * RES_PER_DOT)
 MIN_PART_DOTS = 100               # each style of a two-style drawing gets at least this many
 
 
+DOTS_CACHE_SIZE = 4        # placed dot sets kept for the next Generate
+_dots_cache: dict[tuple, Points] = {}
+_dots_lock = threading.Lock()
+
+
+def _dots_key(dens: np.ndarray, dots: int, gens: int) -> tuple:
+    """Placement depends only on the density map, the dot count and the generations (the
+    random seed is fixed), so these name a dot set exactly."""
+    h = hashlib.blake2b(np.ascontiguousarray(dens).view(np.uint8), digest_size=16).hexdigest()
+    return h, dens.shape, str(dens.dtype), int(dots), int(gens)
+
+
+def cached_stipple(dens: np.ndarray, dots: int, gens: int, progress: ProgressFn = noop,
+                   cancel: Optional[CancelToken] = None,
+                   on_dots: Optional[Callable[[Points], None]] = None) -> Points:
+    """stipple() with the last DOTS_CACHE_SIZE results kept: a new Generate that only changes
+    the line style, start / end points or smoothing gets the same dots back at once."""
+    key = _dots_key(dens, dots, gens)
+    with _dots_lock:
+        hit = _dots_cache.get(key)
+    if hit is not None:
+        if on_dots is not None:
+            on_dots(hit.copy())
+        progress(1.0, 'dots reused')
+        return hit.copy()
+    pts = stipple(dens, dots, gens, progress, cancel, on_dots=on_dots)
+    with _dots_lock:
+        _dots_cache[key] = pts.copy()
+        while len(_dots_cache) > DOTS_CACHE_SIZE:
+            _dots_cache.pop(next(iter(_dots_cache)))
+    return pts
+
+
+def clear_dots_cache() -> None:
+    with _dots_lock:
+        _dots_cache.clear()
+
+
 def style_inputs(gray: Image.Image, dens: np.ndarray, n: int, gens: int, s: Settings,
                  stage: StageFn, cancel: Optional[CancelToken],
                  on_dots: Optional[Callable[[Points, int, int], None]] = None
@@ -56,7 +95,8 @@ def style_inputs(gray: Image.Image, dens: np.ndarray, n: int, gens: int, s: Sett
             raise ValueError('The image has too little dark area for that many dots. '
                              'Lower the stipples or the white cutoff.')
         cb = None if on_dots is None else (lambda pts: on_dots(pts, W, H))
-        return stipple(dens, dots, gens, stage(0.03, 0.88, 'Step 2 of 3 - placing dots'), cancel, on_dots=cb)
+        return cached_stipple(dens, dots, gens, stage(0.03, 0.88, 'Step 2 of 3 - placing dots'), cancel,
+                              on_dots=cb)
 
     def tsp_fn(pts: Points, style: str = 'flowing', fixed_ends: bool = True) -> np.ndarray:
         st = endpoint_index(pts, s['start_at'], W, H, s) if fixed_ends else None

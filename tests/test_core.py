@@ -384,6 +384,22 @@ def test_export_with_polish_names_in_cp1252_mode(tmp_path):
     assert not [n for n in names if n.endswith('.part')]
 
 
+def test_new_generate_with_another_style_reuses_the_dots(settings, face, monkeypatch):
+    from engine import export
+    s = {**settings, 'stipples': 1000, 'generations': 3}
+    first = core.compute(face, s)
+    calls = []
+    monkeypatch.setattr(export, 'stipple', lambda *a, **k: calls.append(1))
+    again = core.compute(face, s)                                  # same dots, no placing
+    other = core.compute(face, {**s, 'line_style': 'classic'})
+    assert calls == []
+    assert np.array_equal(again['path_px'], first['path_px'])
+    assert len(other['path_px']) and not np.array_equal(other['path_px'], first['path_px'])
+    export.clear_dots_cache()
+    monkeypatch.undo()
+    assert np.array_equal(core.compute(face, s)['path_px'], first['path_px'])  # fresh placement: identical
+
+
 def test_export_writes_only_gcode_and_svg_unless_switched_on(settings, face, tmp_path):
     s = {**settings, 'stipples': 1000, 'generations': 3, 'name': 'only'}
     comp = core.compute(face, s)
