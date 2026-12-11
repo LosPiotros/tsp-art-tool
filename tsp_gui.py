@@ -583,7 +583,7 @@ class App(TabsMixin, PictureMixin, DrawingMixin, LibraryMixin, LookMixin, StyleP
 
     def _menus(self):
         """Menu bar (idea 1): everything the old row of buttons did, plus the views."""
-        mb = tk.Menu(self)
+        mb = tk.Menu(self, tearoff=False)
         fm = tk.Menu(mb, tearoff=False)
         fm.add_command(label='Open picture...', accelerator='Ctrl+O', command=self._browse_image)
         fm.add_command(label='Blank page', command=self._blank_page)
